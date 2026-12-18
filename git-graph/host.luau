@@ -83,14 +83,49 @@ local function home(): string
 	return tern.getenv("USERPROFILE") or tern.getenv("HOME") or "."
 end
 
+-- The GitHub folders that exist: `~\GitHub` and `<system drive>\GitHub` (C:\GitHub), else `~\GitHub`.
+local function github_dirs(): { string }
+	local found: { string } = {}
+	local bases: { string } = { home() }
+	local drive = tern.getenv("SystemDrive")
+	if drive then
+		table.insert(bases, drive)
+	end
+	for _, base in bases do
+		local dir = base .. "\\GitHub"
+		if tern.fs.exists(dir) and not table.find(found, dir) then
+			table.insert(found, dir)
+		end
+	end
+	if #found == 0 then
+		found = { home() .. "\\GitHub" }
+	end
+	return found
+end
+
+-- The memory vault: HAFIZA_DIR, else `araclar\hafiza` in the first GitHub folder that has it.
+local function default_vault(dirs: { string }): string
+	local env = tern.getenv("HAFIZA_DIR")
+	if env and env ~= "" then
+		return env
+	end
+	for _, dir in dirs do
+		local candidate = dir .. "\\araclar\\hafiza"
+		if tern.fs.exists(candidate) then
+			return candidate
+		end
+	end
+	return dirs[1] .. "\\araclar\\hafiza"
+end
+
 local function config(): Config
-	local h = home()
+	local dirs = github_dirs()
 	local cfg: Config = {
-		roots = { h .. "\\GitHub" },
+		roots = dirs,
 		depth = 4,
 		jira_url = "https://inohom64.atlassian.net",
 		jira_projects = { "FRMWR" },
-		vault = h .. "\\GitHub\\araclar\\hafiza",
+		vault = default_vault(dirs),
 		ai_argv = {
 			"omp", "-p", "--no-tools", "--no-session", "--no-extensions", "--no-skills", "--no-rules",
 			"--no-context-files", "--model", "haiku", "--system-prompt",

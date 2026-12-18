@@ -318,10 +318,11 @@ end)
 tern.on("focus", function(_ev: FocusEvent, _cx: WindowCx)
 	inspect()
 end)
-tern.on("pane_created", function(_ev: PaneEvent, _cx: WindowCx)
+-- `{ pane: number }`, not `PaneEvent`: Tern 0.9.60's tern.d.luau declares two types under that name.
+tern.on("pane_created", function(_ev: { pane: number }, _cx: WindowCx)
 	inspect()
 end)
-tern.on("pane_closed", function(ev: PaneEvent, _cx: WindowCx)
+tern.on("pane_closed", function(ev: { pane: number }, _cx: WindowCx)
 	profiles[ev.pane] = nil
 end)
 tern.on("title", function(_ev: any, _cx: WindowCx)

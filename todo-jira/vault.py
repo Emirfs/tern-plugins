@@ -26,7 +26,16 @@ COMMENT = re.compile(r"<!--.*?-->", re.S)
 
 
 def root():
-    return Path(os.environ.get("TERN_HAFIZA_DIR") or Path.home() / "GitHub/araclar/hafiza")
+    """TERN_HAFIZA_DIR (config `vault`), HAFIZA_DIR, else `GitHub/araclar/hafiza` under the home folder or
+    the system drive (C:\\GitHub), whichever exists."""
+    env = os.environ.get("TERN_HAFIZA_DIR") or os.environ.get("HAFIZA_DIR")
+    if env:
+        return Path(env)
+    candidates = [Path.home() / "GitHub/araclar/hafiza"]
+    drive = os.environ.get("SystemDrive")
+    if drive:
+        candidates.append(Path(drive + "\\") / "GitHub/araclar/hafiza")
+    return next((c for c in candidates if c.is_dir()), candidates[0])
 
 
 def note_path(key):
