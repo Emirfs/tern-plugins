@@ -32,8 +32,9 @@ different local Markdown board.
   For the same card, profile and context Hermes does not open a new task but returns the existing
   one; the notification reports that task's status.
 - **Memory vault**: on every sync a `jira/<KEY>.md` note is kept for each assigned card in the
-  shared memory vault (default `~/GitHub/araclar/hafiza`; `vault` in `config.json` or
-  `TERN_HAFIZA_DIR`). The plugin rewrites only the frontmatter and the **Sent to Jira** section
+  shared memory vault (`vault` in `config.json`, `TERN_HAFIZA_DIR` or `HAFIZA_DIR`; else
+  `GitHub/araclar/hafiza` under your home folder or `C:\`, whichever exists). The plugin rewrites only
+  the frontmatter and the **Sent to Jira** section
   (your Jira comments) from Jira; the Summary, Log, Open, Decisions and Jira draft sections belong
   to you and your agents and are never touched. If the vault is a git repository, changed notes are
   saved in a single commit. The Jira pane shows a card's filled sections; right-click **Open memory

@@ -1,6 +1,7 @@
 # Memory vault
 
-Tern panel for the shared memory vault (`~/GitHub/araclar/hafiza`, overridable with `HAFIZA_DIR`). Requires
+Tern panel for the shared memory vault: `HAFIZA_DIR`, else `GitHub/araclar/hafiza` under your home folder or
+the system drive (`C:\GitHub\araclar\hafiza`), whichever exists. Requires
 Python 3; everything that writes to the vault goes through the vault's own `.tools/inbox.py`, the panel never
 writes to the vault directly.
 

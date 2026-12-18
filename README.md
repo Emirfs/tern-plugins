@@ -28,7 +28,7 @@ tern plugin install github.com/Emirfs/tern-plugins/<plugin>
 
 To work on a clone in place, link a folder instead: `tern plugin link <clone>/<plugin>`; Tern reloads a linked
 plugin when its files change. The omp extensions are not Tern plugins: add them to omp's `config.yml` (see
-their sections). Tested on Tern 0.9.x for Windows.
+their sections). Tested on Tern 0.9.60 for Windows with omp 19.7.
 
 ---
 
@@ -170,9 +170,17 @@ Three small styles, each with a preview, a recipe and an installable plugin:
 
 ## Development
 
-Type-check a plugin against the API your Tern ships with, and run its tests. The tools are pinned in
-`rokit.toml` (`rokit install`), or take [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp/releases) and
+Type-check every plugin against the API your Tern ships with and run every test suite in one go. The tools
+are pinned in `rokit.toml` (`rokit install`), or take
+[luau-lsp](https://github.com/JohnnyMorganz/luau-lsp/releases) and
 [lune](https://github.com/lune-org/lune/releases) releases:
+
+```sh
+lune run scripts/check.luau
+```
+
+It writes `tern.d.luau` with `tern plugin types .` and works around Tern 0.9.60 declaring `PaneEvent` twice
+in it (luau-lsp otherwise refuses the whole file). One plugin by hand:
 
 ```sh
 tern plugin types .

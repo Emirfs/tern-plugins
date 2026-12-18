@@ -25,9 +25,25 @@ type State = {
 	closed: boolean,
 }
 
+-- HAFIZA_DIR, else `GitHub/araclar/hafiza` under the home folder or the system drive (C:\GitHub), whichever exists.
 local function vault(): string
+	local env = tern.getenv("HAFIZA_DIR")
+	if env and env ~= "" then
+		return env
+	end
 	local home = tern.getenv("USERPROFILE") or tern.getenv("HOME") or ""
-	return tern.getenv("HAFIZA_DIR") or (home .. "/GitHub/araclar/hafiza")
+	local bases: { string } = { home }
+	local drive = tern.getenv("SystemDrive")
+	if drive then
+		table.insert(bases, drive)
+	end
+	for _, base in bases do
+		local candidate = base .. "/GitHub/araclar/hafiza"
+		if tern.fs.exists(candidate) then
+			return candidate
+		end
+	end
+	return home .. "/GitHub/araclar/hafiza"
 end
 
 local function with(node: Node, props: { [string]: any }): Node

@@ -13,7 +13,7 @@ selected file's diff side by side. The idea comes from [mykeura/git-gui](https:/
 |---|---|
 | **Git graph: new pane (follows the focused terminal)** | Follows the repo of the focused terminal (or omp/agent pane); when focus moves to another repo, the graph moves with it |
 | **Git graph: this folder's repo (pinned)** | Pins the focused terminal's repo |
-| **Git graph: pick a repo** | Filter-as-you-type picker over every repo under `~/GitHub` |
+| **Git graph: pick a repo** | Filter-as-you-type picker over every repo under `~\GitHub` and `C:\GitHub` (whichever exist) |
 
 Each command opens a new pane: several repos can sit side by side, and panes can be moved and parked.
 In the pane, **Repos** (`o`) opens the same picker, and **Pin / Follow focus** (`p`) switches between following and pinned.
@@ -86,9 +86,11 @@ is optional:
 ```
 
 - `roots`, `depth`: the folders the **Repos** picker scans, and how deep (`node_modules`, `.venv` and hidden
-  folders are skipped; it does not descend into a repo).
+  folders are skipped; it does not descend into a repo). Default: `~\GitHub` and `<system drive>\GitHub`,
+  those that exist.
 - `jira_projects`: only keys of these projects count as cards (`UTF-8` and `SHA-256` do not).
 - `vault`: the card note `jira/<KEY>.md` and the project note `projects/<repo>.md` are opened from here.
+  Default: `HAFIZA_DIR`, else `araclar\hafiza` in the first of those GitHub folders that has it.
 
 ## Tests
 
