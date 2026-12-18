@@ -9,7 +9,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@oh-my-pi/pi-coding-agent";
-import { Text } from "@oh-my-pi/pi-tui";
+import { jsx } from "@oh-my-pi/pi-tui";
 import {
 	ARTIFACT_TYPES,
 	type ArtifactIndex,
@@ -290,12 +290,16 @@ export default function artifacts(pi: ExtensionAPI): void {
 				return { content: [{ type: "text" as const, text }], details };
 			});
 		},
-		renderCall(args, _options, theme) {
-			const parts = [theme.fg("toolTitle", theme.bold("artifact")), theme.fg("accent", args.id ?? "…")];
-			if (args.type) parts.push(theme.fg("muted", args.type === "code" && args.language ? `code (${args.language})` : args.type));
-			if (args.title) parts.push(args.title);
-			if (typeof args.content === "string") parts.push(theme.fg("dim", `${args.content.split("\n").length} lines`));
-			return new Text(parts.join(" "), 0, 0);
+		// A `text` node, not a rows object: Tern draws nodes natively, rows only in the terminal (omp 19+).
+		renderCall(args) {
+			const spans: { t: string; s?: string }[] = [
+				{ t: "artifact", s: "toolTitle strong" },
+				{ t: ` ${args.id ?? "…"}`, s: "accent" },
+			];
+			if (args.type) spans.push({ t: ` ${args.type === "code" && args.language ? `code (${args.language})` : args.type}`, s: "muted" });
+			if (args.title) spans.push({ t: ` ${args.title}` });
+			if (typeof args.content === "string") spans.push({ t: ` ${args.content.split("\n").length} lines`, s: "dim" });
+			return jsx("text", { spans });
 		},
 	});
 

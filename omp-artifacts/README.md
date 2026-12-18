@@ -2,7 +2,8 @@
 
 An [omp](https://github.com/can1357/oh-my-pi) extension (not a Tern plugin) that gives agents Claude-style
 artifacts: standalone pages, images, diagrams, documents and code files shown beside the conversation, each
-change kept as a new version.
+change kept as a new version. Needs omp 19 or later (the tool call row is a pi-tui `text` node, which Tern draws
+natively).
 
 ## Install
 
