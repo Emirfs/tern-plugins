@@ -1,0 +1,1 @@
+{ "mcp": { "boxes": { "command": "bun", "args": ["{dir}/helper/cli.ts", "mcp"], "env": { "TERN_PLUGIN_DATA": "{data}" } } } }

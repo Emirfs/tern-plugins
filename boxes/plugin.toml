@@ -1,0 +1,13 @@
+schema = 1
+id = "boxes"
+name = "Boxes"
+version = "0.1.0"
+description = "ESP boards over MQTT: which box is online, its faults and events, commands, Wi-Fi, photos and firmware, in one pane."
+icon = "box"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "panel"
+title = "Boxes"
+icon = "box"
