@@ -1,0 +1,4 @@
+# The pane opens and draws in a headless Tern: lune run scripts/scenes.luau talk
+size 1200 760
+plugins run plugin.talk.open
+plugins expect "No agent runs in a pane of this Tern."

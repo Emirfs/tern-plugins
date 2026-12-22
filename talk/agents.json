@@ -1,0 +1,12 @@
+{
+  "mcp": {
+    "talk": {
+      "command": "python",
+      "args": ["-B", "{dir}/talk_mcp.py"],
+      "env": {
+        "TERN_PLUGIN_DATA": "{data}",
+        "TERN_PANE": "${TERN_PANE:-}"
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+schema = 1
+id = "talk"
+name = "Talk"
+version = "0.1.0"
+description = "Agents in Tern panes write to each other by handle; a loop guard holds a pair until you let it go on."
+icon = "sparkle"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "threads"
+title = "Talk"
