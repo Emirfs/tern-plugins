@@ -1,7 +1,0 @@
-schema = 1
-id = "hermes-bridge"
-name = "Hermes bridge"
-version = "0.1.0"
-description = "Bridge between Carly, Hermes and omp: gives Carly Hermes/kanban/ESP tools and runs the jobs the `tern-bridge` command queues (ask Carly, start omp, open a device tab, notify)."
-icon = "sparkle"
-window = "window.luau"
