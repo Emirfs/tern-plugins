@@ -1,0 +1,13 @@
+schema = 1
+id = "bots"
+name = "Bots"
+version = "0.1.0"
+description = "Named agents with a job that Tern wakes when there is something to do: check commands, schedules and messages."
+icon = "sparkle"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "crew"
+title = "Bots"
+icon = "sparkle"

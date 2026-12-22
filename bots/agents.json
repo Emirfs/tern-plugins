@@ -1,0 +1,12 @@
+{
+	"mcp": {
+		"bots": {
+			"command": "python",
+			"args": ["-B", "{dir}/bots_mcp.py"],
+			"env": {
+				"TERN_PLUGIN_DATA": "{data}",
+				"TERN_PANE": "${TERN_PANE:-}"
+			}
+		}
+	}
+}
