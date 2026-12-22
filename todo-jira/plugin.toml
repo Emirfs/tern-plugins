@@ -1,8 +1,8 @@
 schema = 1
 id = "todo-jira"
 name = "Todo · Jira"
-version = "0.2.0"
-description = "Jira cards in Tern's existing TODO.md board, a card comments pane, Hermes tasks and memory-vault draft previews."
+version = "0.3.0"
+description = "Jira cards in Tern's TODO.md board, a pane with their comments and an undoable log of every write, Jira tools for agents over MCP, and memory-vault draft previews."
 host = "host.luau"
 window = "window.luau"
 

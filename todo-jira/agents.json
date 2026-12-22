@@ -1,0 +1,9 @@
+{
+	"mcp": {
+		"jira": {
+			"command": "python",
+			"args": ["-B", "{dir}/jira_mcp.py"],
+			"env": { "TERN_PLUGIN_DATA": "{data}" }
+		}
+	}
+}

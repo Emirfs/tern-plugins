@@ -1,4 +1,5 @@
 --!strict
+local hand = require("./lib/hand")
 local runner = require("./lib/runner")
 local sync = require("./sync")
 type Issue = sync.Issue
@@ -39,6 +40,11 @@ local function backend(cx: WindowCx, data: any, cb: (WindowCx, any, string?) -> 
 	if not ok then
 		cb(cx, nil, `Could not start the Todo connection: {err}`)
 	end
+end
+
+-- Tells the open Jira panes something; without a host half or a pane nothing listens, and that is fine.
+local function tellPanes(cx: WindowCx, data: {[string]: any})
+	cx.hosts:send(nil, data, {timeout_ms = 5000}):next(function(_, _, _) end)
 end
 
 local function readBoard(cx: WindowCx, cb: (WindowCx, {Card}?, {[string]: string}?, string?) -> ())
@@ -195,6 +201,8 @@ local function jiraWrite(cx: WindowCx, data: any, cb: (WindowCx, any) -> ())
 	setBusy(true)
 	backend(cx, data, function(fresh, reply, err)
 		setBusy(false)
+		-- Also after an error: a write that failed half way may have reached Jira and the activity log.
+		tellPanes(fresh, {op = "changed"})
 		if err then fresh:toast("error", "Could not send to Jira", err) else cb(fresh, reply) end
 	end)
 end
@@ -289,99 +297,97 @@ local function preview(cx: WindowCx, memoryOnly: boolean)
 	end)
 end
 
-local function assignCard(cx: WindowCx, card: Card)
-	backend(cx, {op = "kanban-options"}, function(now, data, why)
-		if why then now:toast("error", "Could not get the Hermes boards", why); return end
-		local boards: {PickItem} = {}
-		for _, board in data.boards do table.insert(boards, {label = board.name, detail = board.slug, slug = board.slug}) end
-		if #boards == 0 then now:toast("info", "No Hermes board available."); return end
-		local function withBoard(dest: WindowCx, board: PickItem)
-			local profiles: {PickItem} = {{label = "Add without an assignee", name = ""}}
-			for _, name in data.profiles do table.insert(profiles, {label = name, name = name}) end
-			pick(dest, "Hermes AI profile · an assigned card runs automatically", profiles, function(target, profile)
-				local source = if card.key then "Jira card: " .. card.key else "Source: Tern TODO.md"
-				local details: {PickItem} = {{label = card.text}, {label = "AI: " .. profile.label}}
-				if card.key then
-					table.insert(details, {label = "The Jira description and the last 3 comments are added to the task"})
-				end
-				approve(target, "Hermes Kanban · " .. board.label, "Send to Kanban", details, function(confirmed)
-					backend(confirmed, {op = "kanban-create", board = board.slug, assignee = profile.name, key = card.key,
-						title = card.text, identity = boardPath .. "\0" .. (card.key or card.text),
-						body = source .. "\n\nSelected task: " .. card.title .. "\n\nWriting to Jira, sending messages or any device action needs separate user approval.",
-					}, function(last, result, sendErr)
-						if sendErr then last:toast("error", "Could not add to Kanban", sendErr); return end
-						local status = tostring(result.status or "?")
-						-- For the same card, profile and context Hermes does not open a new task; it returns the existing one.
-						if status == "done" or status == "blocked" or status == "archived" then
-							last:toast("info", `This task already exists: {result.id} ({status})`, "Unless the card has a new comment or description, Hermes returns the same task.")
-						else
-							last:toast("success", "Hermes Kanban task ready", `{result.id} · {status}` .. (if result.assignee then ` · {result.assignee}` else ""))
-						end
-					end)
-				end)
-			end)
-		end
-		-- With a single board the picker is not shown.
-		if #boards == 1 then withBoard(now, boards[1]) else pick(now, "Hermes Kanban board", boards, withBoard) end
+-- Hand to agent: a Tern agent block starts in a folder the user picks, with a brief built from the card as Jira
+-- has it now. The folder is remembered per Jira project (kv `folders`).
+local function startAgent(cx: WindowCx, key: string, folder: string)
+	backend(cx, {op = "brief", key = key, folder = folder}, function(fresh, data, err)
+		if err then fresh:toast("error", `Could not read {key} for the agent`, err); return end
+		-- `start` raises when no agent can open (no agent command set up, an unusable folder).
+		local ok, why = pcall(function() fresh.agents:start({prompt = data.brief, cwd = folder}) end)
+		if not ok then fresh:toast("error", `Could not start an agent on {key}`, tostring(why)); return end
+		tern.kv.set("folders", hand.remember(tern.kv.get("folders"), key, folder))
+		fresh:toast("success", `{key} handed to an agent`, folder)
 	end)
 end
 
-local function kanban(cx: WindowCx, key: string?)
-	readBoard(cx, function(fresh, cards, _, err)
-		if not cards then fresh:toast("error", "Could not read TODO", err); return end
-		if key then
-			for _, card in cards do
-				if card.key == key then assignCard(fresh, card); return end
-			end
-			-- A Jira card missing from the board (e.g. deleted locally): the Jira context completes its title.
-			assignCard(fresh, {id = "", text = `[{key}]`, title = key, due = "", lane = "", key = key})
-			return
-		end
-		local rows: {PickItem} = {}
-		for _, card in cards do table.insert(rows, {label = card.text, detail = card.lane, card = card}) end
-		if #rows == 0 then fresh:toast("info", "No TODO card to assign."); return end
-		pick(fresh, "TODO card to send to Hermes Kanban", rows, function(current, item)
-			assignCard(current, item.card)
-		end)
+local function askFolder(cx: WindowCx, key: string, value: string?)
+	cx:prompt({
+		value = value, placeholder = `Folder the agent works in for {key} (~ is the home folder)`,
+		icon = "folder", action = "start the agent",
+	}):next(function(text, _, fresh)
+		if not fresh or not text then return end
+		local folder = hand.clean(text)
+		if folder ~= "" then startAgent(fresh, key, folder) end
 	end)
 end
+
+local function handTo(cx: WindowCx, key: string)
+	local stored = tern.kv.get("folders")
+	local known = hand.folders(stored, key)
+	if #known == 0 then askFolder(cx, key, nil); return end
+	local last = hand.last(stored, key)
+	local rows: {PickItem} = {}
+	for _, folder in known do
+		table.insert(rows, {
+			label = folder, icon = "folder", folder = folder, current = folder == last,
+			detail = if folder == last then `last used for {hand.project(key)}` else nil,
+		})
+	end
+	table.insert(rows, {label = "Another folder…", icon = "folder-open"})
+	pick(cx, `{key} · folder the agent works in`, rows, function(fresh, row)
+		if row.folder then startAgent(fresh, key, row.folder) else askFolder(fresh, key, last) end
+	end)
+end
+
+local function handPick(cx: WindowCx)
+	local function choose(fresh: WindowCx, assigned: {Issue})
+		local rows: {PickItem} = {}
+		for _, issue in assigned do
+			table.insert(rows, {label = sync.title(issue.key, issue.title), detail = issue.status_name, key = issue.key})
+		end
+		if #rows == 0 then fresh:toast("info", "No Jira card is assigned to this account."); return end
+		pick(fresh, "Jira card to hand to an agent", rows, function(current, row) handTo(current, row.key) end)
+	end
+	if #issues > 0 then choose(cx, issues); return end
+	backend(cx, {op = "assigned"}, function(fresh, assigned, err)
+		if err then fresh:toast("error", "Could not read the Jira cards", err) else choose(fresh, assigned) end
+	end)
+end
+
+-- The Jira pane's "Hand to agent" (row menu, `h`): the host half opens this link in the window that asked.
+tern.route.link(function(link: LinkRequest, _cx: WindowCx): RouteDecision?
+	local key = hand.parse(link.url)
+	if not key then return nil end
+	-- Routes are out of the window while this handler runs: the pickers open from a timer, with a fresh cx.
+	tern.timer(1, function(cx: WindowCx?)
+		if cx then handTo(cx, key) end
+	end)
+	return {handled = true}
+end)
 
 local PANE_KIND = "todo-jira.board"
 
-local function openPane(cx: WindowCx)
+local function openPane(cx: WindowCx, view: "cards" | "activity")
 	for _, pane in cx.session:panes() do
 		if pane.block == PANE_KIND and not pane.parked then
 			cx.layout:focus(pane.pane)
+			-- Only the pane just focused switches, to either view.
+			tellPanes(cx, {op = "show", view = view, pane = pane.pane})
 			return
 		end
 	end
-	if cx:new_block(PANE_KIND, nil, "beside") == nil then
+	local args: {string}? = if view == "activity" then {"activity"} else nil
+	if cx:new_block(PANE_KIND, args, "beside") == nil then
 		cx:toast("error", "Could not open the Jira pane", "The plugin's host half is not loaded; check its state with `tern plugin list`.")
 	end
 end
 
 tern.command({id = "pull", title = "Todo · Jira: Refresh from Jira", run = function(cx) refresh(cx, false, nil) end})
-tern.command({id = "board", title = "Todo · Jira: Jira pane (cards and comments)", run = openPane})
+tern.command({id = "board", title = "Todo · Jira: Jira pane (cards and comments)", run = function(cx) openPane(cx, "cards") end})
+tern.command({id = "activity", title = "Todo · Jira: Activity (writes to Jira and undo)", icon = "history", run = function(cx) openPane(cx, "activity") end})
 tern.command({id = "changes", title = "Todo · Jira: Changes", run = function(cx) preview(cx, false) end})
 tern.command({id = "fill", title = "Todo · Jira: Fill", run = function(cx) preview(cx, true) end})
-tern.command({id = "kanban", title = "Todo · Jira: Assign to AI / Add to Kanban", run = function(cx) kanban(cx, nil) end})
-
--- The Jira pane's right-click "Hand to AI" request (the host half writes it to kv). A request left over at startup is stale and is ignored.
-local handledRequest: string? = nil
-do
-	local req = tern.kv.get("ai-request")
-	handledRequest = if type(req) == "table" then req.id else nil
-end
-
-local function watchRequests(cx: WindowCx?)
-	tern.timer(700, watchRequests)
-	local req = tern.kv.get("ai-request")
-	if cx == nil or type(req) ~= "table" or req.id == handledRequest or type(req.key) ~= "string" then return end
-	if (req.window or "") ~= cx:window_key() then return end
-	handledRequest = req.id
-	kanban(cx, req.key)
-end
-tern.timer(700, watchRequests)
+tern.command({id = "hand", title = "Todo · Jira: Hand a card to an agent", run = handPick})
 
 tern.carly.export("fill", {
 	sig = "fill() -> string",

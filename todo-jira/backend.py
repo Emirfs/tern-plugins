@@ -1,4 +1,5 @@
-"""Stdin/stdout JSON adapter for the local Tern window. No credentials in argv or output."""
+"""Stdin/stdout JSON adapter for the Tern plugin, and the Jira client its MCP server (`jira_mcp.py`) shares.
+No credentials in argv, in output or in the activity log."""
 import base64
 from datetime import datetime, timezone
 import hashlib
@@ -7,23 +8,36 @@ from http.client import HTTPException
 import os
 from pathlib import Path
 import re
-import shutil
-import subprocess
 import sys
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+import activity
+from brief import issue_brief
 import vault
 
+PLUGIN = "todo-jira"
 KEY = re.compile(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*")
-SLUG = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
+COMMENT_ROUTE = re.compile(r"/issue/[A-Z][A-Z0-9_]*-[1-9][0-9]*/comment/[0-9]+")
 FIELDS = "summary,status,duedate,assignee"
+READ_FIELDS = "summary,status,issuetype,priority,assignee,labels,description"
+EDITABLE = "summary,description,priority,labels,assignee"
 LANES = {"new": "Todo", "indeterminate": "Doing", "done": "Done"}
 
 
 class UserError(Exception):
     pass
+
+
+class JiraHttp(UserError):
+    def __init__(self, status, detail):
+        super().__init__(f"Jira HTTP {status}; the operation was not confirmed. {detail[:240]}".strip())
+        self.status = status
+
+
+class NoReply(UserError):
+    """The request went out and no answer came back: a write may or may not have reached Jira."""
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -33,8 +47,42 @@ class NoRedirect(HTTPRedirectHandler):
 
 def required(pattern, value):
     if not isinstance(value, str) or not pattern.fullmatch(value):
-        raise UserError("Invalid card, board or profile id.")
+        raise UserError("Invalid Jira issue key.")
     return value
+
+
+def data_dir():
+    """The plugin's data directory. Tern names it for the processes it starts and the MCP registration names it
+    for the server; without either it is where Tern keeps it on this system."""
+    given = os.environ.get("TERN_PLUGIN_DATA")
+    if given:
+        return Path(given)
+    if os.environ.get("TERN_CONFIG_DIR"):
+        base = Path(os.environ["TERN_CONFIG_DIR"])
+    elif os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local") / "Tern"
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library/Application Support/Tern"
+    else:
+        base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "tern"
+    return base / "plugin-data" / PLUGIN
+
+
+def config():
+    try:
+        raw = json.loads((data_dir() / "config.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def agent_writes():
+    """`agent_writes` in config.json: "allow" (also when absent) lets the MCP tools write; any other value refuses."""
+    return config().get("agent_writes", "allow") == "allow"
+
+
+def activity_log():
+    return activity.Log(data_dir() / "activity.json")
 
 
 def board_summary(summary):
@@ -126,6 +174,34 @@ def adf_plain(node):
     return ("\n" if node.get("type") == "doc" else "").join(parts)
 
 
+def body_hash(adf):
+    """A comment as a reader sees it, as a digest: enough to tell whether it was edited since it was posted."""
+    return hashlib.sha256(adf_plain(adf or {}).encode()).hexdigest()
+
+
+def differing(now, want):
+    """The first field of `want` that an issue's raw fields `now` do not hold; None when they all match.
+    Jira adds attrs to stored ADF, so a description is compared as read; a priority by the id or name given."""
+    for name, value in want.items():
+        got = now.get(name)
+        if name == "description":
+            same = adf_plain(got or {}) == adf_plain(value or {})
+        elif name == "priority":
+            same = (got is None) == (value is None) and all(
+                str((got or {}).get(k, "")).lower() == str(v).lower() for k, v in (value or {}).items())
+        elif name == "labels":
+            same = sorted(got or []) == sorted(value or [])
+        else:
+            same = (got or None) == (value or None)
+        if not same:
+            return name
+    return None
+
+
+UNVERIFIED = ("The log does not say what this write to {key} wrote, so it cannot be verified that nothing "
+              "changed since; change it in Jira.")
+
+
 def comment_view(comment, me, url):
     author = comment.get("author") or {}
     return dict(id=comment["id"], author=author.get("displayName") or "?", mine=author.get("accountId") == me,
@@ -134,12 +210,16 @@ def comment_view(comment, me, url):
 
 
 class Jira:
-    def __init__(self):
-        raw = os.environ.get("TERN_JIRA_URL", "")
-        url = urlsplit(raw)
+    _me = None
+
+    def __init__(self, by="you"):
+        """`by`: who the writes of this client are logged for, "you" (the pane) or "agent" (the MCP tools)."""
+        raw = config().get("jira_url") or os.environ.get("TERN_JIRA_URL")
+        url = urlsplit(raw if isinstance(raw, str) else "")
         if (url.scheme != "https" or not url.hostname or not url.hostname.endswith(".atlassian.net")
                 or url.netloc != url.hostname or url.path not in ("", "/") or url.query or url.fragment):
-            raise UserError("TERN_JIRA_URL must look like https://<site>.atlassian.net.")
+            raise UserError('The Jira address must look like https://<site>.atlassian.net: set "jira_url" in the '
+                            "plugin's config.json, or TERN_JIRA_URL.")
         self.site = "https://" + url.hostname
         self.root = self.site + "/rest/api/3"
         account = Path(os.environ.get("TERN_JIRA_CREDENTIAL_FILE", str(Path.home() / ".jira_token.txt")))
@@ -151,8 +231,16 @@ class Jira:
             raise UserError("The Jira credential file is incomplete.")
         self.auth = "Basic " + base64.b64encode(f"{email}:{token}".encode()).decode("ascii")
         self.opener = build_opener(NoRedirect())
+        self.by = by
+        self.log = activity_log()
 
     def api(self, route, *, method="GET", body=None):
+        # No issue is ever deleted or archived: the one DELETE there is takes back a comment from the log.
+        if method == "DELETE" and not COMMENT_ROUTE.fullmatch(route):
+            raise UserError("Nothing in Jira is deleted from here but a comment this plugin posted.")
+        return self.request(route, method, body)
+
+    def request(self, route, method, body):
         request = Request(self.root + route, method=method,
                           headers={"Authorization": self.auth, "Accept": "application/json",
                                    "Content-Type": "application/json"},
@@ -167,10 +255,15 @@ class Jira:
                 detail = " ".join([*reply.get("errorMessages", []), *map(str, (reply.get("errors") or {}).values())])
             except (ValueError, OSError, AttributeError):
                 detail = ""
-            raise UserError(f"Jira HTTP {exc.code}; the operation was not confirmed. {detail[:240]}".strip()) from None
+            raise JiraHttp(exc.code, detail) from None
         except (OSError, HTTPException):
             # URLError, timeout and a connection dropped while reading the reply: the request may have reached Jira.
-            raise UserError("No reply from Jira. Refresh the card before sending again; the write may have gone through.") from None
+            raise NoReply("No reply from Jira. Refresh the card before sending again; the write may have gone through.") from None
+
+    def me(self):
+        if self._me is None:
+            self._me = self.api("/myself")
+        return self._me
 
     def search(self, fields):
         issues = []
@@ -203,7 +296,7 @@ class Jira:
         return found
 
     def overview(self):
-        me = self.api("/myself")["accountId"]
+        me = self.me()["accountId"]
         issues = []
         for raw in self.search(FIELDS.split(",") + ["comment", "description", "updated"]):
             view = issue_view(raw)
@@ -215,49 +308,133 @@ class Jira:
             issues.append(view)
         return issues
 
-    def context(self, key):
-        """What an agent needs to start on a card: the card as Jira has it now, not the board's one-line title."""
-        key = required(KEY, key)
-        fields = self.api(f"/issue/{key}?fields=summary,status,description,comment")["fields"]
-        parts = [f"Jira card: {key} — {board_summary(fields['summary'])}", f"Status: {fields['status']['name']}",
-                 f"Link: {self.site}/browse/{key}"]
-        if fields.get("description"):
-            parts.append("Description:\n" + adf_markdown(fields["description"])[:6000])
-        recent = self.comments(key, fields.get("comment") or {})[-3:]
-        for c in recent:
-            parts.append(f"Comment ({(c.get('author') or {}).get('displayName', '?')}, {c['created'][:10]}):\n"
-                         + adf_markdown(c.get("body") or {})[:3000])
-        return "\n\n".join(parts)
+    def mine(self, item, fields=FIELDS):
+        """The issue as Jira has it now, only while it is in scope: assigned to the token's account and, when the
+        caller knows its id, still the same issue under that key. Every read for an agent and every write starts here."""
+        key = required(KEY, item["key"])
+        data = self.api(f"/issue/{key}?fields=" + fields)
+        if ((data["fields"].get("assignee") or {}).get("accountId") != self.me()["accountId"]
+                or item.get("id", data["id"]) != data["id"] or key != data["key"]):
+            if "id" in item:
+                raise UserError(f"{key} is no longer assigned to this Jira account or its key has changed.")
+            raise UserError(f"{key} is not among the Jira issues assigned to this Jira account, so it cannot be used here.")
+        return data
 
     def owned(self, item):
-        key = required(KEY, item["key"])
-        data = self.api(f"/issue/{key}?fields=" + FIELDS)
-        who = self.api("/myself")["accountId"]
-        if ((data["fields"].get("assignee") or {}).get("accountId") != who
-                or item["id"] != data["id"] or key != data["key"]):
-            raise UserError(f"{key} is no longer assigned to this Jira account or its key has changed.")
-        return issue_view(data)
+        return issue_view(self.mine(item))
+
+    def read(self, key):
+        """An issue in scope as an agent reads it: its fields and every comment (oldest first) as Markdown."""
+        data = self.mine({"key": key}, READ_FIELDS)
+        f = data["fields"]
+        name = lambda field, of="name": (f.get(field) or {}).get(of) or ""
+        return dict(key=data["key"], url=f"{self.site}/browse/{data['key']}", summary=f["summary"],
+                    status=f["status"]["name"], issueType=name("issuetype"), priority=name("priority"),
+                    assignee=name("assignee", "displayName"), labels=list(f.get("labels") or []),
+                    description=adf_markdown(f["description"]) if f.get("description") else "",
+                    comments=[dict(author=(c.get("author") or {}).get("displayName") or "Someone", created=c["created"],
+                                   body=adf_markdown(c.get("body") or {})) for c in self.comments(data["key"])])
+
+    def offered(self, key):
+        """Where Jira lets the issue go from its status now."""
+        return [{"id": t["id"], "name": t["name"], "to": t["to"]["name"], "status": t["to"]["id"],
+                 "category": t["to"]["statusCategory"]["key"]}
+                for t in self.api(f"/issue/{key}/transitions")["transitions"]]
 
     def transitions(self, issue, lane):
-        return [{"id": t["id"], "name": t["to"]["name"], "action": t["name"], "status": t["to"]["id"]}
-                for t in self.api(f"/issue/{issue['key']}/transitions")["transitions"]
-                if LANES.get(t["to"]["statusCategory"]["key"]) == lane]
+        return [{"id": t["id"], "name": t["to"], "action": t["name"], "status": t["status"]}
+                for t in self.offered(issue["key"]) if LANES.get(t["category"]) == lane]
+
+    def status(self, key):
+        return self.api(f"/issue/{key}?fields=status")["fields"]["status"]["id"]
+
+    def assignee(self, key):
+        return self.api(f"/issue/{key}?fields=assignee")["fields"].get("assignee") or {}
+
+    def send(self, key, kind, text, undo, written, route, method, body, complete=None):
+        """One write to Jira. It is logged before it goes out, with what it writes and how to take it back, so a
+        reply that never comes still leaves a trace: Jira's answer confirms the entry, a refusal removes it, and
+        silence (or a gateway's 5xx) leaves it marked unconfirmed for `resolve` to decide later.
+        `complete(reply)` adds to `undo` what only the answer tells (a new comment's id)."""
+        try:
+            entry = self.log.append(key, kind, text, self.by, undo, written)
+        except OSError:
+            raise UserError(f"The activity log cannot be written, so nothing was sent to {key}.") from None
+        try:
+            reply = self.api(route, method=method, body=body)
+        except JiraHttp as exc:
+            if exc.status < 500:
+                self.log.remove(entry["id"])
+            raise
+        try:
+            self.log.confirm(entry, dict(undo, **complete(reply)) if complete else undo)
+        except OSError:
+            raise UserError(f"The write to {key} reached Jira, but its log entry could not be updated and still says "
+                            "unconfirmed; it is settled at the next undo or retry.") from None
+        return reply
+
+    def landed(self, entry):
+        """Whether a write Jira never answered is there after all: its `undo`, or None when it never arrived."""
+        key, kind, written, undo = entry["key"], entry["kind"], entry.get("written") or {}, entry.get("undo") or {}
+        if kind == "comment":
+            me = self.me()["accountId"]
+            for found in reversed(self.comments(key)):
+                if (found.get("author") or {}).get("accountId") == me and body_hash(found.get("body")) == written.get("body"):
+                    return dict(undo, commentId=found["id"])
+            return None
+        if kind == "move":
+            return undo if self.status(key) == written.get("statusId") else None
+        if kind == "assign":
+            return undo if self.assignee(key).get("accountId") == written.get("accountId") else None
+        fields = written.get("fields") or {}
+        now = self.api(f"/issue/{key}?fields=" + ",".join(fields))["fields"]
+        return undo if fields and differing(now, fields) is None else None
+
+    def resolve(self, entry):
+        """Settles an unconfirmed entry by reading Jira: confirmed when the write is there, removed (None) when not."""
+        undo = self.landed(entry)
+        if undo is None:
+            self.log.remove(entry["id"])
+            return None
+        return self.log.confirm(entry, undo)
+
+    def settle(self, item, kind):
+        """Before another write of this kind to the issue: decide the earlier ones Jira never answered, so a
+        retry neither repeats a write that arrived nor logs its values as the old ones. Returns those that arrived.
+        It reads Jira only for issues this log already wrote to, so it comes before the scope check, which then
+        sees the issue as those writes left it."""
+        key = required(KEY, item["key"])
+        return [done for done in map(self.resolve, self.log.unconfirmed(key, kind)) if done]
+
+    def apply(self, current, transition):
+        self.send(current["key"], "move", transition["to"],
+                  {"kind": "move", "statusId": current["status"], "status": current["status_name"]},
+                  {"statusId": transition["status"]},
+                  f"/issue/{current['key']}/transitions", "POST", {"transition": {"id": transition["id"]}})
 
     def change(self, data):
-        current = self.owned(data)
+        """The board's write-back: one of title, due date or status, only if Jira still has the value the board saw."""
         field = data["field"]
+        self.settle(data, "move" if field == "status" else "edit")
+        raw = self.mine(data)
+        current = issue_view(raw)
         if field not in ("title", "due", "status") or current[field] != data["before"]:
             raise UserError(f"{current['key']} changed in Jira. Run 'Refresh from Jira' first.")
-        route = f"/issue/{current['key']}"
+        key = current["key"]
         value = data["value"]
         if field == "status":
-            transition = next((t for t in self.transitions(current, data["lane"]) if t["id"] == value), None)
+            transition = next((t for t in self.offered(key)
+                               if t["id"] == value and LANES.get(t["category"]) == data["lane"]), None)
             if transition is None:
                 raise UserError("This status transition is no longer available.")
-            self.api(route + "/transitions", method="POST", body={"transition": {"id": value}})
+            self.apply(current, transition)
             value = transition["status"]
         else:
-            self.api(route, method="PUT", body={"fields": {"summary" if field == "title" else "duedate": value or None}})
+            name = "summary" if field == "title" else "duedate"
+            sent = {name: value or None}
+            text = f'summary "{value}"' if field == "title" else f"due date {value}" if value else "due date cleared"
+            self.send(key, "edit", text, {"kind": "edit", "fields": {name: raw["fields"].get(name)}}, {"fields": sent},
+                      f"/issue/{key}", "PUT", {"fields": sent})
         updated = self.owned(data)
         expected = board_summary(value) if field == "title" else value
         if updated[field] != expected:
@@ -265,19 +442,184 @@ class Jira:
         return updated
 
     def comment(self, data):
-        issue = self.owned(data)
-        route = f"/issue/{issue['key']}/comment"
+        """Posts `text` (Markdown) unless the issue already has that comment; returns its id and whether it was posted."""
+        self.settle(data, "comment")
+        key = self.owned(data)["key"]
+        route = f"/issue/{key}/comment"
         adf = md_to_adf(data["text"])
         # Jira returns stored ADF with extra attrs (paragraph localId), so compare what a reader sees.
         sent = adf_plain(adf)
-        for existing in self.comments(issue["key"]):
+        for existing in self.comments(key):
             if adf_plain(existing.get("body") or {}) == sent:
-                return existing["id"]
-        added = self.api(route, method="POST", body={"body": adf})["id"]
+                return {"id": existing["id"], "posted": False}
+        added = self.send(key, "comment", data["text"], {"kind": "comment"}, {"body": body_hash(adf)},
+                          route, "POST", {"body": adf}, lambda reply: {"commentId": reply["id"]})["id"]
         verified = self.api(route + "/" + added)
         if adf_plain(verified.get("body") or {}) != sent:
             raise UserError("The Jira comment was read back but did not match the preview; check the card.")
-        return added
+        return {"id": added, "posted": True}
+
+    def move(self, item, to):
+        """Moves the issue to the status, or through the transition, named `to` among those Jira offers now.
+        Returns the status it is in and whether anything was written."""
+        self.settle(item, "move")
+        current = self.owned(item)
+        key = current["key"]
+        wanted = to.lower()
+        if current["status_name"].lower() == wanted:
+            return {"to": current["status_name"], "written": False}
+        offered = self.offered(key)
+        chosen = (next((t for t in offered if t["to"].lower() == wanted), None)
+                  or next((t for t in offered if t["name"].lower() == wanted), None))
+        if chosen is None:
+            listed = "; ".join(f"{t['name']} → {t['to']}" for t in offered) or "none"
+            raise UserError(f'Jira offers no transition to "{to}" for {key} now. It offers: {listed}.')
+        self.apply(current, chosen)
+        if self.owned(item)["status"] != chosen["status"]:
+            raise UserError(f"The move of {key} could not be verified; read the issue again.")
+        return {"to": chosen["to"], "written": True}
+
+    def person(self, key, who):
+        """The one assignable person a name or e-mail means; several or none is the caller's to sort out."""
+        found = [u for u in self.api("/user/assignable/search?" + urlencode({"issueKey": key, "query": who, "maxResults": 20})) or []
+                 if u.get("accountId")]
+        wanted = who.lower()
+        exact = [u for u in found if wanted in ((u.get("displayName") or "").lower(), (u.get("emailAddress") or "").lower())]
+        chosen = exact[0] if len(exact) == 1 else found[0] if len(found) == 1 else None
+        if chosen is None and not found:
+            raise UserError(f'No one Jira lets {key} be assigned to matches "{who}".')
+        if chosen is None:
+            names = ", ".join(u.get("displayName") or u["accountId"] for u in found)
+            raise UserError(f'Several people match "{who}": {names}. Give the full name or e-mail.')
+        return {"accountId": chosen["accountId"], "name": chosen.get("displayName") or chosen["accountId"]}
+
+    def assign(self, item, who):
+        """`who`: None leaves the issue unassigned, "me" is the token's account, anything else a name or e-mail.
+        Returns the new assignee and whether anything was written."""
+        self.settle(item, "assign")
+        raw = self.mine(item, "assignee")
+        key = raw["key"]
+        before = raw["fields"]["assignee"]
+        if who is None:
+            to = {"accountId": None, "name": "nobody"}
+        elif who.lower() == "me":
+            to = {"accountId": self.me()["accountId"], "name": self.me().get("displayName") or "you"}
+        else:
+            to = self.person(key, who)
+        if to["accountId"] == before["accountId"]:
+            return dict(to, written=False)
+        self.send(key, "assign", to["name"],
+                  {"kind": "assign", "accountId": before["accountId"], "name": before.get("displayName") or before["accountId"]},
+                  {"accountId": to["accountId"]}, f"/issue/{key}/assignee", "PUT", {"accountId": to["accountId"]})
+        if self.assignee(key).get("accountId") != to["accountId"]:
+            raise UserError(f"The assignment of {key} could not be verified; read the issue again.")
+        return dict(to, written=True)
+
+    def confirm(self, key, sent):
+        """Reads back the fields just written."""
+        name = differing(self.api(f"/issue/{key}?fields=" + ",".join(sent))["fields"], sent)
+        if name:
+            raise UserError(f"The change to {key}'s {name} could not be verified; check the card in Jira.")
+
+    def edit(self, item, fields):
+        """Changes any of summary, description (Markdown), priority (a name) and labels; returns the change in
+        words, or "" when this is the retry of an edit that reached Jira after all."""
+        sent, changed = {}, []
+        if "summary" in fields:
+            sent["summary"] = fields["summary"]
+            changed.append(f'summary "{fields["summary"]}"')
+        if "priority" in fields:
+            sent["priority"] = {"name": fields["priority"]}
+            changed.append(f"priority {fields['priority']}")
+        if "labels" in fields:
+            sent["labels"] = fields["labels"]
+            changed.append("labels " + (", ".join(fields["labels"]) or "none"))
+        if "description" in fields:
+            sent["description"] = md_to_adf(fields["description"]) if fields["description"] else None
+            changed.append("description")
+        arrived = self.settle(item, "edit")
+        raw = self.mine(item, EDITABLE)
+        key = raw["key"]
+        if any(done["written"] == {"fields": sent} for done in arrived):
+            return ""
+        old = {}
+        for name in sent:
+            value = raw["fields"].get(name)
+            # A priority goes back by its id: its name may be translated.
+            old[name] = {"id": value["id"]} if name == "priority" and value else value
+        self.send(key, "edit", ", ".join(changed), {"kind": "edit", "fields": old}, {"fields": sent},
+                  f"/issue/{key}", "PUT", {"fields": sent})
+        self.confirm(key, sent)
+        return ", ".join(changed)
+
+    def undo(self, entry_id):
+        """Takes one logged write back and says what was done. An entry is taken back at most once."""
+        try:
+            entry = self.log.claim(entry_id)
+        except activity.Refused as exc:
+            raise UserError(str(exc)) from None
+        try:
+            if entry.get("unconfirmed"):
+                entry = self.resolve(entry)
+                if entry is None:
+                    return "Jira never got this write, so there is nothing to take back; its entry was removed."
+            done = self.take_back(required(KEY, entry.get("key")), entry.get("undo") or {}, entry.get("written"))
+        except BaseException:
+            self.log.release(entry_id)
+            raise
+        self.log.done(entry_id)
+        return done
+
+    def take_back(self, key, undo, written):
+        """Undoes one write, only while Jira still holds what it wrote: a later change is never overwritten."""
+        kind = undo.get("kind")
+        since = UserError(f"{key} was changed in Jira since this write; change it there.")
+        if kind == "comment":
+            # Only a comment from the log, and only while it is still the account's own and reads as posted.
+            route = f"/issue/{key}/comment/{undo['commentId']}"
+            try:
+                found = self.api(route)
+            except JiraHttp as exc:
+                if exc.status != 404:
+                    raise
+                return f"The comment on {key} was already gone."
+            if (found.get("author") or {}).get("accountId") != self.me()["accountId"]:
+                raise UserError(f"The comment on {key} is not this Jira account's; it was left alone.")
+            if written and body_hash(found.get("body")) != written.get("body"):
+                raise UserError(f"The comment on {key} was edited in Jira since it was posted; delete it there.")
+            self.api(route, method="DELETE")
+            return f"Deleted the comment on {key}."
+        if kind not in ("move", "assign", "edit") or (kind == "edit" and not undo.get("fields")):
+            raise UserError("This write cannot be taken back from here; change it in Jira.")
+        if not written:
+            raise UserError(UNVERIFIED.format(key=key))
+        if kind == "assign":
+            # Allowed out of scope: this write is what may have moved the issue out of it.
+            if self.assignee(key).get("accountId") != written["accountId"]:
+                raise since
+            self.api(f"/issue/{key}/assignee", method="PUT", body={"accountId": undo["accountId"]})
+            if self.assignee(key).get("accountId") != undo["accountId"]:
+                raise UserError(f"The assignment of {key} could not be verified; check the card in Jira.")
+            return f"{key} is unassigned again." if undo["accountId"] is None else f"Assigned {key} back to {undo['name']}."
+        names = ["status"] if kind == "move" else list(undo["fields"])
+        now = self.api(f"/issue/{key}?fields=" + ",".join(["assignee", *names]))["fields"]
+        if (now.get("assignee") or {}).get("accountId") != self.me()["accountId"]:
+            raise UserError(f"{key} is no longer assigned to this Jira account; change it in Jira.")
+        if kind == "edit":
+            if differing(now, written["fields"]):
+                raise since
+            self.api(f"/issue/{key}", method="PUT", body={"fields": undo["fields"]})
+            self.confirm(key, undo["fields"])
+            return f"Put back {key}'s {', '.join(undo['fields'])}."
+        if now["status"]["id"] != written["statusId"]:
+            raise since
+        back = next((t for t in self.offered(key) if t["status"] == undo["statusId"] or t["to"] == undo["status"]), None)
+        if back is None:
+            raise UserError(f'Jira offers no transition back to "{undo["status"]}" for {key} now; move it in Jira.')
+        self.api(f"/issue/{key}/transitions", method="POST", body={"transition": {"id": back["id"]}})
+        if self.status(key) != back["status"]:
+            raise UserError(f"The move of {key} back could not be verified; check the card in Jira.")
+        return f'Moved {key} back to "{back["to"]}".'
 
 
 INLINE = re.compile(r"\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?://[^)\s]+)\)")
@@ -335,48 +677,69 @@ def md_to_adf(text):
             blocks.append({"type": "paragraph", "content": para})
     return {"type": "doc", "version": 1, "content": blocks}
 
+FIELD_WORDS = {"summary": "summary", "description": "description", "priority": "priority", "labels": "labels",
+               "duedate": "due date"}
 
-def hermes(args, *, text=None):
-    local = Path(os.environ.get("LOCALAPPDATA", "")) / "hermes/bin/hermes.exe"
-    exe = str(local) if local.is_file() else shutil.which("hermes")
-    if not exe:
-        raise UserError("Hermes command not found.")
+
+def back_text(entry):
+    """What undoing the entry will do, for the question the pane asks first; empty when it cannot be undone."""
+    undo, key = entry.get("undo") or {}, entry.get("key")
+    kind = undo.get("kind")
+    # Jira is read first either way: a write changed since, or one that never arrived, is left alone.
+    first = "Jira never answered this write: Undo first checks whether it arrived. " if entry.get("unconfirmed") else ""
+    if kind == "comment":
+        return first + f"Deletes the comment this posted on {key}, unless it was edited since. Nothing else on the card changes."
+    if not entry.get("written"):
+        # Logged before writes recorded their values: nothing says whether the card changed since.
+        return ""
+    if kind == "move":
+        return first + f'Moves {key} back to "{undo.get("status")}", through a transition Jira offers now.'
+    if kind == "assign":
+        return first + (f"Leaves {key} unassigned again." if undo.get("accountId") is None
+                        else f"Assigns {key} back to {undo.get('name')}.")
+    if kind == "edit" and isinstance(undo.get("fields"), dict) and undo["fields"]:
+        parts = []
+        for name, old in undo["fields"].items():
+            word = FIELD_WORDS.get(name, name)
+            if name == "summary":
+                parts.append(f'{word} "{old}"')
+            elif name == "labels":
+                parts.append(f"{word} {', '.join(old or []) or 'none'}")
+            elif name == "duedate":
+                parts.append(f"{word} {old or 'none'}")
+            else:
+                parts.append(f"the old {word}")
+        return first + f"Puts back on {key}: {'; '.join(parts)}."
+    return ""
+
+
+def local_time(at):
     try:
-        result = subprocess.run([exe, "kanban", *args], input=text, capture_output=True,
-                                encoding="utf-8", errors="replace", timeout=25,
-                                env={**os.environ, "PYTHONIOENCODING": "utf-8", "NO_COLOR": "1"})
-    except (OSError, subprocess.TimeoutExpired):
-        raise UserError("No reply from Hermes. Check the board.") from None
-    if result.returncode:
-        detail = " ".join(result.stderr.split())[-240:]
-        raise UserError(f"Hermes Kanban exited with code {result.returncode}; check the operation on the board. {detail}".strip())
-    return json.loads(result.stdout)
+        return datetime.fromisoformat(at.replace("Z", "+00:00")).astimezone().strftime("%Y-%m-%d %H:%M")
+    except (ValueError, AttributeError):
+        return str(at)[:16].replace("T", " ")
+
+
+def activity_view(log, limit=200):
+    """The log for the pane, newest first; `back` says what Undo would do and is empty when there is nothing to
+    undo; `unconfirmed` marks a write whose reply never came."""
+    return [dict(id=e["id"], when=local_time(e.get("at")), key=str(e.get("key") or ""), kind=str(e.get("kind") or ""),
+                 text=str(e.get("text") or "")[:400], by="agent" if e.get("by") == "agent" else "you",
+                 undone=local_time(e["undone_at"]) if e.get("undone_at") else "", unconfirmed=bool(e.get("unconfirmed")),
+                 back="" if e.get("undone_at") else back_text(e))
+            for e in log.entries()[:limit]]
 
 
 def dispatch(data):
     op = data["op"]
+    if op == "activity":
+        return activity_view(activity_log())
     if op == "memory":
         # Card notes in the vault: refreshed from Jira, committed, and their drafts returned.
         issues = Jira().overview()
         drafts, written = vault.sync(issues)
         warning = vault.commit(written, f"docs(jira): sync {len(written)} card notes from Jira")
         return {"drafts": drafts, "warning": warning, "vault": str(vault.root())}
-    if op == "kanban-options":
-        boards = [{"slug": b["slug"], "name": b["name"]} for b in hermes(["boards", "list", "--json"])]
-        profiles = [p["name"] for p in hermes(["assignees", "--json"]) if p["on_disk"]]
-        return {"boards": boards, "profiles": profiles}
-    if op == "kanban-create":
-        board = required(SLUG, data["board"])
-        title = data["title"]
-        body = data["body"]
-        if data.get("key"):
-            body += "\n\n" + Jira().context(data["key"])
-        # Same card, profile and context → the existing task; a new comment or description gives a new one.
-        marker = hashlib.sha256("\0".join((data["identity"], data.get("assignee", ""), body)).encode()).hexdigest()
-        args = ["--board", board, "create", "--json", "--created-by", "tern-todo", "--idempotency-key", "tern-todo-" + marker]
-        if data.get("assignee"):
-            args += ["--assignee", required(SLUG, data["assignee"])]
-        return hermes([*args, "--body-file", "-", "--", title], text=body)
     jira = Jira()
     if op == "assigned":
         return jira.assigned()
@@ -387,6 +750,11 @@ def dispatch(data):
         for issue in issues:
             issue["note"] = str(vault.note_path(issue["key"]))
         return issues
+    if op == "brief":
+        # What an agent handed this card starts from: the card as Jira has it now, not the board's one-line title.
+        found = jira.read(data["key"])
+        return {"key": found["key"], "title": found["summary"],
+                "brief": issue_brief(found, data.get("folder") or "", agent_writes())}
     if op == "transitions":
         issue = jira.owned(data)
         if issue["status"] != data["before"]:
@@ -398,6 +766,8 @@ def dispatch(data):
         added = jira.comment(data)
         vault.clear_draft(data["key"], data["text"])
         return added
+    if op == "undo":
+        return {"text": jira.undo(data["id"])}
     raise UserError("Unknown Todo operation.")
 
 

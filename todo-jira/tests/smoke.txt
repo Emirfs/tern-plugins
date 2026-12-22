@@ -1,0 +1,5 @@
+# The pane asks its Python backend for the activity log and draws it, in a headless Tern:
+# lune run scripts/scenes.luau todo-jira
+size 1200 760
+plugins run plugin.todo-jira.activity
+plugins expect "0 writes to Jira"
