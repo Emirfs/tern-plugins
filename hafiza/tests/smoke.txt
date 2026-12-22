@@ -1,0 +1,6 @@
+# The search command opens the pane with its query line, in a headless Tern:
+# lune run scripts/scenes.luau hafiza
+# smoke.json points the pane at a folder that is no vault, so the run never reads real notes.
+size 1200 760
+plugins run plugin.hafiza.search
+plugins expect "Search the vault"

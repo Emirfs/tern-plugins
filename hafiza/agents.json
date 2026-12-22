@@ -1,0 +1,9 @@
+{
+	"mcp": {
+		"hafiza": {
+			"command": "python",
+			"args": ["-B", "{dir}/vault_mcp.py"],
+			"env": { "TERN_PLUGIN_DATA": "{data}" }
+		}
+	}
+}

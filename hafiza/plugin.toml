@@ -1,8 +1,8 @@
 schema = 1
 id = "hafiza"
 name = "Memory vault"
-version = "0.1.0"
-description = "Suggestion inbox and today's note of the shared memory vault (GitHub/araclar/hafiza): accept or reject the suggestions agents leave."
+version = "0.2.0"
+description = "Suggestion inbox, today's note and search of the shared memory vault: accept or reject what agents suggest, find any note."
 host = "host.luau"
 window = "window.luau"
 
