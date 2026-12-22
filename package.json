@@ -1,0 +1,12 @@
+{
+  "name": "tern-plugins-dev",
+  "private": true,
+  "description": "Development tools only: the TypeScript compiler and Bun's types for type-checking boxes/helper. No plugin needs node_modules to run.",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@types/bun": "1.5.0",
+    "typescript": "7.1.2"
+  }
+}

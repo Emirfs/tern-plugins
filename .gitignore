@@ -9,3 +9,6 @@ desktop.ini
 Thumbs.db
 .tmp.driveupload/
 .tmp.drivedownload/
+
+# Development tools (bun install): type checks only, no plugin needs them
+node_modules/
