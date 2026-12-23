@@ -58,8 +58,16 @@ loading, a block type is missing, a helper does not start or the pane stays empt
 - A scenario is steps only, as `tern plugin test` takes them (`tern docs scripts/index` lists the commands).
 - `plugins expect "<text>"` finds what a pane draws as text: a heading, a column's head, a hint line. It does
   not find a table's `empty` line.
+- A key's or a click's effect is not on screen the moment the step was sent, and `wait` only moves the run's
+  own clock: follow each step with what it changes (`plugins expect` for text in the pane, `expect-node` for
+  an element), or the next step and the next `shot` may come too early.
 - `tests/smoke.json` (optional) gives the run an environment and a command to run afterwards. `boxes` uses
-  both: its helper gets a port of its own, and is stopped once the scenario ended.
+  both: its helper gets a port of its own, and is stopped once the scenario ended. `todo-jira` uses it to run
+  its backend over a made-up Jira.
+- A headless Tern keeps a loaded plugin's data in a scratch folder of its own and does not empty it between
+  runs; the script empties it before each plugin's run, so a scenario always starts from no saved state.
+- A `shot <name>` step writes a picture of the window (`<temp>/tern-plugins-scenes/<plugin>/shots/`): look at
+  it after a change to a pane. The READMEs' screenshots are such shots over the plugins' sample data.
 - A headless Tern draws on the CPU; a plugin takes a minute or two.
 
 ## Rules that keep it cheap

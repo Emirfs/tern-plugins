@@ -15,6 +15,9 @@
 -- A plugin whose scenarios need it can ship `tests/smoke.json`: `{"env": {NAME: value}, "after": [program,
 -- argument…]}`. `env` is added to Tern's environment (and so to every program the plugin starts); `after` runs
 -- once the scenarios ended, with the same environment, to stop what they left running.
+--
+-- A headless Tern keeps a loaded package's data (its TERN_PLUGIN_DATA) in one scratch folder per plugin id and
+-- does not empty it between runs. This script does, so a scenario starts from no saved state every time.
 local fs = require("@lune/fs")
 local process = require("@lune/process")
 local serde = require("@lune/serde")
@@ -22,11 +25,13 @@ local serde = require("@lune/serde")
 local Repo = require("./lib/repo")
 
 local report = Repo.report()
-local temp = (process.env.TEMP or process.env.TMPDIR or "/tmp") .. "/tern-plugins-scenes"
-if fs.isDir(temp) then
-	fs.removeDir(temp)
+-- Each plugin gets a folder of its own under this one, emptied when its run starts: two runs for two plugins
+-- at once do not touch each other's files.
+local scratch = process.env.TEMP or process.env.TMPDIR or "/tmp"
+local temp = scratch .. "/tern-plugins-scenes"
+if not fs.isDir(temp) then
+	fs.writeDir(temp)
 end
-fs.writeDir(temp)
 
 for _, plugin in Repo.plugins(process.args) do
 	local scenarios: { string } = {}
@@ -45,15 +50,23 @@ for _, plugin in Repo.plugins(process.args) do
 	if fs.isFile(`{plugin}/tests/smoke.json`) then
 		setup = serde.decode("json", fs.readFile(`{plugin}/tests/smoke.json`))
 	end
+	local own = `{temp}/{plugin}`
+	-- The second is where `plugins load` keeps the package's data.
+	for _, stale in { own, `{scratch}/tern-plugins-load/data/{plugin}` } do
+		if fs.isDir(stale) then
+			fs.removeDir(stale)
+		end
+	end
+	fs.writeDir(own)
 	-- `tern shot` plays the prelude before each scenario: that is where the package is loaded.
-	local prelude = `{temp}/{plugin}.prelude.txt`
+	local prelude = `{own}/prelude.txt`
 	fs.writeFile(prelude, `plugins load {plugin}\n`)
 	local args = { "shot" }
 	table.move(scenarios, 1, #scenarios, 2, args)
-	for _, arg in { "--theme", "dark", "--prelude", prelude, "--out", `{temp}/{plugin}` } do
+	for _, arg in { "--theme", "dark", "--prelude", prelude, "--out", `{own}/shots` } do
 		table.insert(args, arg)
 	end
-	local log = `{temp}/{plugin}.log`
+	local log = `{own}/tern.log`
 	local passed = Repo.ternToFile(args, setup.env, log)
 	local after = setup.after
 	if after and #after > 0 then
