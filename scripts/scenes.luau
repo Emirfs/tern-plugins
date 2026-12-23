@@ -13,8 +13,12 @@
 -- text: a heading, a column's head, a hint line; not a table's `empty` line.
 --
 -- A plugin whose scenarios need it can ship `tests/smoke.json`: `{"env": {NAME: value}, "after": [program,
--- argument…]}`. `env` is added to Tern's environment (and so to every program the plugin starts); `after` runs
--- once the scenarios ended, with the same environment, to stop what they left running.
+-- argument…], "with": [plugin…]}`. `env` is added to Tern's environment (and so to every program the plugin
+-- starts); `after` runs once the scenarios ended, with the same environment, to stop what they left running;
+-- `with` names the other plugins of this repository a scenario needs beside its own. `plugins load` replaces
+-- what was loaded before, so for the length of the run `.scenes/<plugin>/` holds a copy of them all as one
+-- plugins folder, and such a scenario loads that (`plugins load .scenes/boxes`). Their saved state is emptied
+-- too, so do not run those plugins' own scenarios at the same time.
 --
 -- A headless Tern keeps a loaded package's data (its TERN_PLUGIN_DATA) in one scratch folder per plugin id and
 -- does not empty it between runs. This script does, so a scenario starts from no saved state every time.
@@ -46,18 +50,33 @@ for _, plugin in Repo.plugins(process.args) do
 		continue
 	end
 	table.sort(scenarios)
-	local setup: { env: { [string]: string }?, after: { string }? } = {}
+	local setup: { env: { [string]: string }?, after: { string }?, with: { string }? } = {}
 	if fs.isFile(`{plugin}/tests/smoke.json`) then
 		setup = serde.decode("json", fs.readFile(`{plugin}/tests/smoke.json`))
 	end
 	local own = `{temp}/{plugin}`
-	-- The second is where `plugins load` keeps the package's data.
-	for _, stale in { own, `{scratch}/tern-plugins-load/data/{plugin}` } do
-		if fs.isDir(stale) then
-			fs.removeDir(stale)
+	-- The others are where `plugins load` keeps a package's data: this plugin's, and that of each plugin a
+	-- scenario loads beside it.
+	local stale = { own, `{scratch}/tern-plugins-load/data/{plugin}` }
+	for _, other in setup.with or {} do
+		table.insert(stale, `{scratch}/tern-plugins-load/data/{other}`)
+	end
+	for _, folder in stale do
+		if fs.isDir(folder) then
+			fs.removeDir(folder)
 		end
 	end
 	fs.writeDir(own)
+	local together = `.scenes/{plugin}`
+	if fs.isDir(together) then
+		fs.removeDir(together)
+	end
+	if setup.with and #setup.with > 0 then
+		fs.writeDir(together)
+		for _, name in { plugin, table.unpack(setup.with) } do
+			fs.copy(name, `{together}/{name}`)
+		end
+	end
 	-- `tern shot` plays the prelude before each scenario: that is where the package is loaded.
 	local prelude = `{own}/prelude.txt`
 	fs.writeFile(prelude, `plugins load {plugin}\n`)
@@ -72,6 +91,12 @@ for _, plugin in Repo.plugins(process.args) do
 	if after and #after > 0 then
 		local argv = table.clone(after)
 		Repo.exec(table.remove(argv, 1) :: string, argv, nil, nil, setup.env)
+	end
+	if fs.isDir(together) then
+		fs.removeDir(together)
+		if #fs.readDir(".scenes") == 0 then
+			fs.removeDir(".scenes")
+		end
 	end
 	if passed == nil then
 		report:skip(`scenes {plugin} (could not start tern)`)

@@ -12,3 +12,6 @@ Thumbs.db
 
 # Development tools (bun install): type checks only, no plugin needs them
 node_modules/
+
+# scripts/scenes.luau: plugins copied side by side for the length of a run
+.scenes/
