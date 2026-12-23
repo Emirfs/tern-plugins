@@ -1,0 +1,10 @@
+{"at":1767607200,"detail":"Why did it drop off Wi-Fi this morning?","kind":"wake","text":"You wrote to it. Its agent was started for it."}
+{"at":1767607245,"kind":"told","text":"The access point restarted at 07:12; the box was back after 40 seconds. Nothing is wrong with the box."}
+{"at":1767607250,"detail":"Told the owner.","kind":"turn","text":"Its turn ended after under a minute"}
+{"at":1767607550,"detail":"Should it reboot when that happens again?","kind":"wake","text":"You wrote to it."}
+{"at":1767607580,"kind":"ask","text":"A reboot costs two minutes of readings. Reboot it when Wi-Fi drops again?"}
+{"at":1767607580,"detail":"Asked the owner.","kind":"turn","text":"Its turn ended after under a minute"}
+{"at":1767607700,"detail":"A reboot costs two minutes of readings. Reboot it when Wi-Fi drops again?","kind":"answer","text":"Leave it"}
+{"at":1767607700,"detail":"You asked: A reboot costs two minutes of readings. Reboot it when Wi-Fi drops again? The owner answers: Leave it","kind":"wake","text":"You wrote to it."}
+{"at":1767607720,"kind":"told","text":"Noted: I leave it running and tell you when it drops."}
+{"at":1767607720,"detail":"Done.","kind":"turn","text":"Its turn ended after under a minute"}

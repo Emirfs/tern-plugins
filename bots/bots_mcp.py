@@ -201,7 +201,7 @@ def request(handle: str, op: str, routine: Any, routine_id: str | None) -> dict[
 
 
 def build() -> Server:
-    server = Server("bots", "0.2.0", instructions=INSTRUCTIONS)
+    server = Server("bots", "0.3.0", instructions=INSTRUCTIONS)
     bot_arg = {"type": "string", "description": "The bot's handle. Only for a caller that is not that bot itself."}
 
     @server.tool(

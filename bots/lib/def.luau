@@ -500,7 +500,7 @@ function Def.start(id: string): Start
 	return Def.STARTS[#Def.STARTS]
 end
 
---- What a new bot's file holds. `fields` are the form's: handle, name, role, job, cwd, command?, and
+--- What a new bot's file holds. `fields` are the form's: handle, name, role, job, instructions?, cwd, command?, and
 --- `routine` (a decoded routine) when its starting point brings one.
 function Def.template(fields: { [string]: any }): { [string]: any }
 	return {
@@ -509,7 +509,7 @@ function Def.template(fields: { [string]: any }): { [string]: any }
 		name = fields.name,
 		role = fields.role or "",
 		job = fields.job,
-		instructions = "",
+		instructions = fields.instructions or "",
 		cwd = fields.cwd,
 		command = if blank(fields.command) then nil else fields.command,
 		enabled = true,

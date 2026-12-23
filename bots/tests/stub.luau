@@ -72,6 +72,11 @@ export type Window = {
 	blind: { [number]: boolean },
 	-- The host each `cx.hosts:send` named.
 	sent_to: { any },
+	-- The panes of the session as `cx.session:panes()` lists them, and every block `cx:new_block` opened.
+	block_panes: { { pane: number, block: string?, parked: boolean? } },
+	new_blocks: { { kind: string, args: { string }?, pane: number } },
+	-- A click on a link: what the half's `tern.route.link` handler decided.
+	link: (url: string) -> any,
 	cx: any,
 	tick: () -> (),
 	answer: () -> (),
@@ -417,6 +422,11 @@ function stub.window(root: string, world: World, key: string, host: () -> Host):
 		deliver = true,
 		blind = {},
 		sent_to = {},
+		block_panes = {},
+		new_blocks = {},
+		link = function(): any
+			return nil
+		end,
 		cx = nil,
 		tick = function() end,
 		answer = function() end,
@@ -539,7 +549,18 @@ function stub.window(root: string, world: World, key: string, host: () -> Host):
 			w.shown = id
 		end,
 	}
+	cx.new_block = function(_self: any, kind: string, args: { string }?, _where: string?): number?
+		world.next_pane += 1
+		local pane = world.next_pane
+		table.insert(w.new_blocks, { kind = kind, args = args, pane = pane })
+		table.insert(w.block_panes, { pane = pane, block = kind })
+		w.focus = pane
+		return pane
+	end
 	cx.session = {
+		panes = function(): { any }
+			return w.block_panes
+		end,
 		focused = function(): number?
 			return w.focus
 		end,
@@ -562,7 +583,13 @@ function stub.window(root: string, world: World, key: string, host: () -> Host):
 
 	local tern = base(world, timers, w.hooks)
 	tern.chrome = { status = function() end, refresh = function() end }
-	tern.route = { link = function() end }
+	tern.route = {
+		link = function(handler: (any, any) -> any)
+			w.link = function(url: string): any
+				return handler({ url = url }, cx)
+			end
+		end,
+	}
 	tern.command = function(def: any)
 		w.commands[def.id] = def
 	end

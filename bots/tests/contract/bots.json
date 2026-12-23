@@ -1,0 +1,64 @@
+{
+  "bots": [
+    {
+      "enabled": true,
+      "folder": "C:/boxes/homes/attic",
+      "handle": "attic",
+      "job": "Look after the attic things.",
+      "last_wake": {
+        "at": "2026-01-05T10:11:50Z",
+        "trigger": "owner"
+      },
+      "name": "Attic",
+      "pane": 103,
+      "paused": false,
+      "role": "Looks after the box Attic",
+      "state": "working",
+      "waiting": 0,
+      "working_since": "2026-01-05T10:11:50Z"
+    },
+    {
+      "enabled": true,
+      "folder": "C:/boxes/homes/bench",
+      "handle": "bench",
+      "job": "Look after the bench things.",
+      "last_wake": {
+        "at": "2026-01-05T10:08:20Z",
+        "trigger": "owner"
+      },
+      "name": "Bench",
+      "pane": 101,
+      "paused": false,
+      "role": "Looks after the box Bench",
+      "state": "idle",
+      "waiting": 0
+    },
+    {
+      "ask": {
+        "at": "2026-01-05T10:10:20Z",
+        "choices": [
+          "Update now",
+          "Tonight",
+          "Not yet"
+        ],
+        "id": "b7",
+        "text": "It runs 0.8.2 and 0.9.0 is out. Update it now?"
+      },
+      "enabled": true,
+      "folder": "C:/boxes/homes/porch",
+      "handle": "porch",
+      "job": "Look after the porch things.",
+      "last_wake": {
+        "at": "2026-01-05T10:09:40Z",
+        "trigger": "owner"
+      },
+      "name": "Porch",
+      "pane": 102,
+      "paused": false,
+      "role": "Looks after the box Porch",
+      "state": "idle",
+      "waiting": 0
+    }
+  ],
+  "v": 1
+}

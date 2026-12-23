@@ -79,10 +79,10 @@ Linux):
 | `bots/<handle>/lessons.json` | the `lesson` tool, the pane's Memory view | What you taught the bot |
 | `bots/<handle>/skills/<name>.md`, `<name>.json` | `skill_save`, `skill_used` | Its recipes and how often each was used and worked |
 | `bots/<handle>/BRIEF.md` | the host half, at each wake | What the bot's agent is told when it starts |
-| `wake/<any name>.json` | other programs | A wake for a bot; deleted once taken |
+| `wake/<any name>.json` | other programs | A message for a bot, from another agent or from you; deleted once taken |
 | `told/<id>.json` | the bot's tools | What a bot said, asked or wrote down; taken into its files and deleted |
-| `requests/<id>.json`, `answers/<id>.json` | the `routine` tool, the host half | A change to a bot's routines and what came of it |
-| `bots.json` | the host half | The directory other tools read |
+| `requests/<id>.json`, `answers/<id>.json` | the `routine` tool, other programs; the host half | A change to a bot's routines, or a bot to make, and what came of it |
+| `bots.json` | the host half | The directory other programs read: every bot, its folder, its state, the question it waits on |
 | `state.json` | the host half | Next times, last results, panes, wakes that wait |
 | `taken/<id>.json` | a window, for a moment | What it did with a wake it took |
 
@@ -204,19 +204,6 @@ Times are this machine's local time. A fire wakes the bot with the routine's `wh
 time that passed while Tern was not running fires once when it runs again. Routines at a time fire whatever `hours`
 says; a bot that is off or paused lets them pass.
 
-### Wake files
-
-Any program wakes a bot by putting a file into `wake/` (write it under another name and rename it):
-
-```json
-{ "v": 1, "id": "talk-7f3a", "handle": "reviewer", "text": "Is the release branch ready?", "from": "@planner" }
-```
-
-The bot gets `[Message from @planner] Is the release branch ready?`. The file is deleted once taken; the same
-`id` is taken once. A file that is no wake (no such bot, no text) is deleted too and named at the bottom of the pane; one
-that does not read as JSON gets four seconds first, in case its writer is still at it. This is how the
-`talk` plugin delivers a message to a bot.
-
 ## How a wake reaches the bot
 
 Agents are reached through a window, so each Tern window asks the host half for work every two seconds.
@@ -287,6 +274,95 @@ bot with `bot`, and is refused when it names none.
 writes `bot.json`: the tool puts `requests/<id>.json` and waits up to 20 seconds for `answers/<id>.json`.
 With Tern not running it says so and changes nothing.
 
+## For other plugins and programs
+
+Everything another plugin or program needs is files in the data folder, plus links. A Tern plugin finds the
+folder as the one named `bots` beside its own data folder. Nothing here needs this plugin's code, and all of
+it is additive: `v` stays `1`.
+
+### The directory: `bots.json`
+
+`{ "v": 1, "bots": [ … ] }`, rewritten whenever what it says changed. It lists every bot, also one whose
+definition does not validate:
+
+| Key | Value |
+| --- | --- |
+| `handle`, `name` | Its handle and its name (the handle again when the definition does not validate) |
+| `role` | Its role line, when it has one |
+| `folder` | Its `cwd` with `~` expanded. Present whenever `bot.json` reads as JSON and names a `cwd`, also when the definition does not validate; absent otherwise |
+| `enabled`, `paused` | Its switches (`paused` is also true while everything is paused). Absent when the definition does not validate |
+| `state` | `off`, `paused`, `outside hours`, `idle`, `checking`, `waiting its turn`, `waiting for a window`, `working` or `needs you` |
+| `working_since` | ISO UTC, present while `state` is `working` |
+| `problem` | What is wrong: with its definition, or why its wakes are held |
+| `job` | Its job text |
+| `next`, `quiet_at` | When a routine next looks or starts, and when a check last found nothing (ISO UTC) |
+| `last_wake` | `{ "at", "trigger" }` of its last wake (`trigger`: `owner`, `message`, `check`, `schedule`) |
+| `waiting` | How many wakes wait for it |
+| `pane` | The pane its agent runs in, while it has one |
+| `ask` | Present while a question of the bot's waits for you: `{ "id", "text", "choices"?: [text], "at": ISO UTC }`, the oldest when several wait |
+
+A bot that asked is `idle` in `state`; that it waits on you is its `ask`. Carly's `plugins.bots.bots()`
+returns the same entries. A reader may also rely on `bots/<handle>/chat.jsonl` and `activity.jsonl` in the
+formats under "The conversation with the owner"; readers never write them.
+
+### Writing to a bot: a wake file
+
+Any program writes to a bot by putting a file into `wake/` (write it under another name, or under a name
+that starts with a dot, and rename it):
+
+```json
+{ "v": 1, "id": "talk-7f3a", "handle": "reviewer", "text": "Is the release branch ready?", "from": "@planner" }
+{ "v": 1, "id": "boxes-7f3a", "handle": "bench", "text": "Why did it drop off Wi-Fi?", "owner": true }
+{ "v": 1, "id": "boxes-7f3b", "handle": "bench", "text": "Keep it and wait", "owner": true, "ask": "7c2e" }
+```
+
+- Without `owner` it is a message from another agent: the bot gets `[Message from @planner] Is the release
+  branch ready?`. This is how the `talk` plugin delivers a message to a bot.
+- With `"owner": true` you wrote it somewhere else (the Boxes pane does this), and it is taken exactly as if
+  written in this pane's message box: an `owner` entry in the conversation and the wake `[Message from the
+  owner] …`. With `ask` naming a question of the bot's that still waits, it is the answer: an `answer` entry
+  and the answer wake. An `ask` that names no open question leaves it a plain message. `from` is ignored.
+
+The file is deleted once taken, which is how its writer knows; the same `id` is taken once. A file may be
+64 KiB at most and its text is cut at 16,000 characters. A file that is no wake (no such bot, no text, an
+`owner` that is not true or false) is deleted too and named at the bottom of the pane; one that does not
+read as JSON gets four seconds first, in case its writer is still at it.
+
+### Making a bot: the request `create`
+
+`requests/<id>.json` (letters, digits and dashes in `<id>`), answered in `answers/<id>.json`, which is kept
+for two minutes:
+
+```json
+{ "v": 1, "op": "create", "by": "Boxes", "name": "Bench", "role": "Looks after the box Bench",
+  "job": "Look after the bench box and say what it needs.", "instructions": "Never flash it.",
+  "cwd": "C:/boxes/homes/bench" }
+```
+
+```json
+{ "v": 1, "request": "<id>", "ok": true, "handle": "bench" }
+{ "v": 1, "request": "<id>", "ok": false, "error": "Its folder C:/boxes/homes/attic does not exist." }
+```
+
+The bot is made as the pane's New bot form makes one: a free handle from the name (`bench`, then
+`bench-2`), version 2, on, not paused, no routines. `name`, `job` and `cwd` are required; `role`,
+`instructions` and `by` are optional. What is wrong is said in the words a definition gets (`"cwd" is
+missing.`), and nothing is made. The bot's activity starts with who made it (`Boxes made this bot`).
+
+### Links
+
+Any pane may render or open these; they act in the window where they were clicked.
+
+| Link | Does |
+| --- | --- |
+| `tern-bots:bot/<handle>` | Shows the Bots pane (focuses the one that is open in the session, else opens one) with that bot picked |
+| `tern-bots:bot/<handle>/<view>` | The same, on `chat`, `routines`, `memory`, `skills`, `activity` or `setup` |
+| `tern-bots:pane/<pane>` | Focuses that pane |
+| `tern-bots:stop/<pane>` | Ends the turn of the agent in that pane |
+
+A link to a bot or a view that is not there says so in a toast. A program that opens the block itself
+passes the same as its arguments: `{ "bot", handle, view? }` (and `{ "new" }` for the New bot form).
+
 ## Limits
 
 - **A wake needs an open Tern window.** With none open, routines still run in the session daemon, and
@@ -337,4 +413,10 @@ wording of the wakes are ported from Vidar (Apache-2.0).
 into the plugin's data folder when that folder has no bots yet; in the copied files `{{now-90}}` becomes
 the time 90 seconds ago in epoch seconds and `{{iso-90}}` the same as a UTC time. While the variable is
 set the plugin only shows: it hands no wake to a window and runs no check command, so the made-up bots of
-`tests/fixture` never start an agent. The scenarios in `tests/*.txt` run over it (`tests/smoke.json`).
+`tests/fixture` never start an agent. What you write (also in a wake file) and a `create` request still go
+into the files. The scenarios in `tests/*.txt` run over it (`tests/smoke.json`).
+
+`tests/contract/` holds `bots.json` and one bot's `chat.jsonl` and `activity.jsonl` as the host half writes
+them for a made-up crew over a fixed clock; `tests/test_contract.luau` compares them byte for byte, and a
+test of a plugin that reads these files can take them from there. After a change that is meant:
+`BOTS_CONTRACT_WRITE=1 lune run bots/tests/run.luau`.

@@ -1,0 +1,6 @@
+{"at":1767607200,"kind":"owner","text":"Why did it drop off Wi-Fi this morning?"}
+{"at":1767607245,"kind":"bot","text":"The access point restarted at 07:12; the box was back after 40 seconds. Nothing is wrong with the box.","via":"tell"}
+{"at":1767607550,"kind":"owner","text":"Should it reboot when that happens again?"}
+{"at":1767607580,"choices":["Reboot it","Leave it"],"id":"a1","kind":"ask","text":"A reboot costs two minutes of readings. Reboot it when Wi-Fi drops again?"}
+{"ask":"a1","at":1767607700,"kind":"answer","text":"Leave it"}
+{"at":1767607720,"kind":"bot","text":"Noted: I leave it running and tell you when it drops.","via":"tell"}

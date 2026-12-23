@@ -179,6 +179,8 @@ local bots: { [string]: Bot } = {}
 local problems: { [string]: string } = {}
 -- What each definition calls its bot, as far as its file reads: a broken one still has a name to show.
 local called: { [string]: string } = {}
+-- The folder each definition names (`~` expanded), also one that does not validate.
+local folders: { [string]: string } = {}
 -- Each bot's conversation and activity, read once and written by this half alone.
 local chats: { [string]: { Entry } } = {}
 local activity: { [string]: { Entry } } = {}
@@ -287,13 +289,18 @@ local function scan(t: number)
 			end
 			local read, text = pcall(tern.fs.read, file, DEFINITION_BYTES)
 			if not read then
-				sources[name], parsed[name] = "", nil
+				sources[name], parsed[name], folders[name] = "", nil, nil
 				broken[name] = "bot.json cannot be read: " .. first_line(text)
 			elseif text ~= sources[name] then
 				sources[name], refused[name] = text, nil
 				local decoded, raw = pcall(tern.json.decode, text)
 				local bot: Bot?, problem: string? = nil, nil
 				called[name] = if decoded and type(raw) == "table" and not blank(raw.name) then raw.name else nil
+				folders[name] = (
+					if decoded and type(raw) == "table" and type(raw.cwd) == "string" and not blank(raw.cwd)
+						then expand(trim(raw.cwd))
+						else nil
+				) :: string
 				if decoded then
 					bot, problem = Def.validate(raw, name, spec_problem)
 				else
@@ -322,7 +329,7 @@ local function scan(t: number)
 	for name in sources do
 		if not found[name] then
 			sources[name], parsed[name], broken[name], refused[name] = nil, nil, nil, nil
-			bots[name], problems[name], notes[name], called[name] = nil, nil, nil, nil
+			bots[name], problems[name], notes[name], called[name], folders[name] = nil, nil, nil, nil, nil
 			chats[name], activity[name] = nil, nil
 			state.bots[name] = nil
 		end
@@ -400,23 +407,53 @@ local function summary(t: number): string
 	return if #parts > 0 then "Bots " .. table.concat(parts, " · ") else ""
 end
 
+-- One bot as other programs read it in `bots.json` and Carly in `bots()`: who it is, where it works, what
+-- it does right now and the question it waits on. A bot whose definition does not validate is listed too,
+-- with its problem; it has no switches and no job, and its folder only when the file names one.
+local function entry(handle: string, t: number): { [string]: any }
+	local bot, bs = bots[handle], Crew.of(state, handle)
+	local status = (Crew.status(state, handle, bot, t, clock))
+	local ask = Log.open_asks(chats[handle] or {})[1]
+	local since = if bs.turn then bs.turn.at elseif bs.out then bs.out.at else t
+	return {
+		handle = handle,
+		name = if bot then bot.name else handle,
+		role = if bot and bot.role ~= "" then bot.role else nil,
+		folder = folders[handle],
+		enabled = if bot then bot.enabled else nil,
+		paused = if bot then bot.paused or state.paused else nil,
+		state = status,
+		problem = problems[handle] or Crew.held(state, handle, t),
+		job = if bot then bot.job else nil,
+		next = iso(Crew.next_at(bs)),
+		quiet_at = iso(bs.quietAt),
+		last_wake = if bs.wake then { at = iso(bs.wake.at), trigger = bs.wake.trigger } else nil,
+		waiting = #bs.pending,
+		pane = bs.pane,
+		ask = if ask and ask.id
+			then {
+				id = ask.id,
+				text = ask.text,
+				choices = if ask.choices and #ask.choices > 0 then tern.json.array(ask.choices) else nil,
+				at = iso(ask.at),
+			}
+			else nil,
+		working_since = if status == "working" then iso(since) else nil,
+	}
+end
+
+local function listing(t: number): any
+	local out = {}
+	for _, handle in order do
+		table.insert(out, entry(handle, t))
+	end
+	return tern.json.array(out)
+end
+
 -- Writes what changed and shows it.
 local function commit()
 	persist()
-	local listed = {}
-	for _, handle in order do
-		local bot = bots[handle]
-		if bot then
-			table.insert(listed, {
-				handle = handle,
-				name = bot.name,
-				enabled = bot.enabled,
-				paused = bot.paused or state.paused,
-				pane = Crew.of(state, handle).pane,
-			})
-		end
-	end
-	put(DIRECTORY_FILE, tern.json.encode({ v = 1, bots = tern.json.array(listed) }, true))
+	put(DIRECTORY_FILE, tern.json.encode({ v = 1, bots = listing(now()) }, true))
 	for _, pane in panes do
 		pcall(function()
 			pane.cx:render()
@@ -529,6 +566,106 @@ local function start_due_checks(t: number)
 end
 
 ---------------------------------------------------------------------------
+-- Writing to a bot, making one
+
+-- The owner writes to a bot (in the pane's message box, through Carly, or from another program with a wake
+-- file that says `owner`): the words go into its conversation and wake it. With `ask` they answer that
+-- question of the bot's.
+local function wake(handle: any, text: any, t: number, ask: Entry?): any
+	if type(handle) ~= "string" or sources[handle] == nil then
+		return { error = `There is no bot @{first_line(handle)}.` }
+	elseif blank(text) then
+		return { error = "Say what the bot should do." }
+	end
+	local words = Text.cut(trim(text), WAKE_CHARS)
+	if ask then
+		chat_add(handle, { at = t, kind = "answer", ask = ask.id, text = words })
+		act_add(handle, "answer", Text.clip(words, 300), Text.clip(ask.text, 200), t)
+	else
+		chat_add(handle, { at = t, kind = "owner", text = words })
+	end
+	Crew.add(state, handle, {
+		key = "owner",
+		trigger = "owner",
+		text = if ask then Text.answer_wake(ask.text, words) else Text.owner_wake(words),
+		at = t,
+		forced = true,
+	})
+	Crew.release(state, handle)
+	commit()
+	local bot = bots[handle]
+	local waits: string? = nil
+	if not bot then
+		waits = "its definition has a problem: " .. (problems[handle] or "")
+	elseif bot.paused or state.paused then
+		waits = "it is paused"
+	end
+	return { ok = true, waits = waits }
+end
+
+-- A handle for `name` that no bot has yet.
+local function free_handle(name: string): string?
+	local base = Def.slug(name)
+	if base == "" then
+		return nil
+	end
+	local handle, n = base, 2
+	while tern.fs.exists(join(BOTS_DIR, handle)) do
+		handle = string.sub(base, 1, 29) .. "-" .. n
+		n += 1
+	end
+	return handle
+end
+
+-- Makes a bot from what the form gave, or another program's `create` request (`fields.by` names it). Returns
+-- its handle, or nil, the field that is wrong and why.
+local function make_bot(fields: { [string]: any }, t: number): (string?, string?, string?)
+	local name = if blank(fields.name) then "" else trim(fields.name)
+	local handle: string? = if type(fields.handle) == "string" and fields.handle ~= "" then fields.handle else free_handle(name)
+	if name == "" and not handle then
+		return nil, "name", "Give it a name."
+	elseif not handle or not Def.is_handle(handle) then
+		return nil, "name", "A name needs a letter or a digit: its handle is made from it (lowercase letters, digits and dashes, at most 32)."
+	elseif blank(fields.job) then
+		return nil, "job", "Say what it looks after and what it should do about it."
+	elseif blank(fields.cwd) then
+		return nil, "cwd", "Say which folder it works in."
+	elseif not tern.fs.exists(expand(trim(fields.cwd))) then
+		return nil, "cwd", "That folder does not exist."
+	end
+	local folder = join(BOTS_DIR, handle)
+	if tern.fs.exists(folder) then
+		return nil, "name", `@{handle} exists already.`
+	end
+	local raw = Def.template({
+		handle = handle,
+		name = if name == "" then handle else name,
+		role = if blank(fields.role) then "" else trim(fields.role),
+		job = trim(fields.job),
+		cwd = trim(fields.cwd),
+		instructions = if blank(fields.instructions) then "" else trim(fields.instructions),
+		command = if blank(fields.command) then nil else trim(fields.command),
+		routine = fields.routine,
+	})
+	local _, problem = Def.validate(raw, handle, spec_problem)
+	if problem then
+		return nil, if string.find(problem, "routines", 1, true) then "check" else "name", problem
+	end
+	local ok, err = pcall(function()
+		tern.fs.mkdir(folder)
+		tern.fs.write(join(folder, "bot.json"), Def.encode(raw))
+	end)
+	if not ok then
+		return nil, "name", first_line(err)
+	end
+	scan(t)
+	local by = if blank(fields.by) then nil else Text.clip(trim(fields.by), 60)
+	act_add(handle, "setup", if by then `{by} made this bot` else "You made this bot", if fields.start then `from “{fields.start}”` else nil, t)
+	commit()
+	return handle, nil, nil
+end
+
+---------------------------------------------------------------------------
 -- Wake files and windows' answers
 
 -- Why a wake file is no wake; nil when it was taken (or had been taken before).
@@ -541,10 +678,27 @@ local function accept_wake(raw: any, t: number): string?
 		return `names no bot ({first_line(raw.handle)})`
 	elseif blank(raw.text) then
 		return "has no text"
-	elseif raw.from ~= nil and type(raw.from) ~= "string" then
+	elseif raw.owner ~= nil and type(raw.owner) ~= "boolean" then
+		return 'has an "owner" that is not true or false'
+	elseif raw.owner == true and raw.ask ~= nil and type(raw.ask) ~= "string" then
+		return "names a question that is not text"
+	elseif raw.owner ~= true and raw.from ~= nil and type(raw.from) ~= "string" then
 		return "has a sender that is not text"
 	end
-	if not Crew.taken(state, raw.id) then
+	if Crew.taken(state, raw.id) then
+		return nil
+	elseif raw.owner == true then
+		-- The owner wrote it somewhere else: as if written in the pane's message box. With `ask` naming a
+		-- question that still waits it is the answer; any other `ask` leaves it a message.
+		local asked: Entry? = nil
+		for _, open in Log.open_asks(chats[raw.handle] or {}) do
+			if open.id == raw.ask then
+				asked = open
+				break
+			end
+		end
+		wake(raw.handle, raw.text, t, asked)
+	else
 		Crew.add(state, raw.handle, {
 			key = "message",
 			trigger = "message",
@@ -869,9 +1023,53 @@ local function routine_from_tool(given: any, id: string, paused: boolean): ({ [s
 end
 
 -- What a tool asked this half to do with a bot's routines (`requests/<id>.json`).
-local function answer_request(raw: any): { [string]: any }
+-- Another program asks for a bot (`op = "create"`): it is made as the pane's form makes one, after its
+-- fields were read as a definition's are, so what is wrong is said in the words a definition gets.
+local function create_from_request(raw: any, t: number): { [string]: any }
+	if raw.by ~= nil and type(raw.by) ~= "string" then
+		return { ok = false, error = '"by" must be text.' }
+	elseif raw.name == nil then
+		return { ok = false, error = '"name" is missing.' }
+	elseif type(raw.name) ~= "string" then
+		return { ok = false, error = '"name" must be text.' }
+	elseif blank(raw.name) then
+		return { ok = false, error = '"name" is empty.' }
+	end
+	local handle = free_handle(raw.name)
+	if handle then
+		local _, problem = Def.validate(
+			Def.template({ handle = handle, name = raw.name, role = raw.role, job = raw.job, cwd = raw.cwd }),
+			handle,
+			spec_problem
+		)
+		if not problem and raw.instructions ~= nil and type(raw.instructions) ~= "string" then
+			problem = '"instructions" must be text.'
+		end
+		if problem then
+			return { ok = false, error = problem }
+		elseif not tern.fs.exists(expand(trim(raw.cwd))) then
+			return { ok = false, error = `Its folder {trim(raw.cwd)} does not exist.` }
+		end
+	end
+	local made, _, why = make_bot({
+		name = raw.name,
+		role = raw.role,
+		job = raw.job,
+		instructions = raw.instructions,
+		cwd = raw.cwd,
+		by = raw.by,
+	}, t)
+	if not made then
+		return { ok = false, error = why or "The bot was not made." }
+	end
+	return { ok = true, handle = made }
+end
+
+local function answer_request(raw: any, t: number): { [string]: any }
 	local handle, op = raw.handle, raw.op
-	if raw.v ~= 1 or type(handle) ~= "string" or sources[handle] == nil then
+	if raw.v == 1 and op == "create" then
+		return create_from_request(raw, t)
+	elseif raw.v ~= 1 or type(handle) ~= "string" or sources[handle] == nil then
 		return { ok = false, error = "There is no such bot." }
 	elseif not parsed[handle] then
 		return { ok = false, error = "Its definition has a problem: " .. (problems[handle] or "") }
@@ -910,7 +1108,7 @@ local function answer_request(raw: any): { [string]: any }
 	elseif op == "stop" then
 		why = routine_remove(handle, id, "bot")
 	else
-		why = "op is add, change, pause, resume or stop."
+		why = "op is add, change, pause, resume, stop or create."
 	end
 	if why then
 		return { ok = false, error = why }
@@ -926,7 +1124,7 @@ local function read_requests(t: number)
 	for _, item in incoming(REQUESTS_DIR, t) do
 		local id = string.match(item.name, "^([%w%-]+)%.json$")
 		if item.raw and id then
-			local answer = answer_request(item.raw)
+			local answer = answer_request(item.raw, t)
 			answer.v, answer.request = 1, id
 			pcall(function()
 				tern.fs.mkdir(ANSWERS_DIR)
@@ -1073,120 +1271,6 @@ local function poll(data: any, t: number): any
 	-- On disk before the answer leaves: a reload must not hand the same wake out again.
 	commit()
 	return { jobs = tern.json.array(jobs), line = summary(t), follow = tern.json.array(follow) }
-end
-
-local function listing(t: number): any
-	local out = {}
-	for _, handle in order do
-		local bot, bs = bots[handle], Crew.of(state, handle)
-		table.insert(out, {
-			handle = handle,
-			name = if bot then bot.name else handle,
-			state = (Crew.status(state, handle, bot, t, clock)),
-			problem = problems[handle] or Crew.held(state, handle, t),
-			job = if bot then bot.job else nil,
-			next = iso(Crew.next_at(bs)),
-			quiet_at = iso(bs.quietAt),
-			last_wake = if bs.wake then { at = iso(bs.wake.at), trigger = bs.wake.trigger } else nil,
-			waiting = #bs.pending,
-			pane = bs.pane,
-		})
-	end
-	return tern.json.array(out)
-end
-
--- The owner (or Carly for him) writes to a bot: the words go into its conversation and wake it. With `ask`
--- they answer that question of the bot's.
-local function wake(handle: any, text: any, t: number, ask: Entry?): any
-	if type(handle) ~= "string" or sources[handle] == nil then
-		return { error = `There is no bot @{first_line(handle)}.` }
-	elseif blank(text) then
-		return { error = "Say what the bot should do." }
-	end
-	local words = Text.cut(trim(text), WAKE_CHARS)
-	if ask then
-		chat_add(handle, { at = t, kind = "answer", ask = ask.id, text = words })
-		act_add(handle, "answer", Text.clip(words, 300), Text.clip(ask.text, 200), t)
-	else
-		chat_add(handle, { at = t, kind = "owner", text = words })
-	end
-	Crew.add(state, handle, {
-		key = "owner",
-		trigger = "owner",
-		text = if ask then Text.answer_wake(ask.text, words) else Text.owner_wake(words),
-		at = t,
-		forced = true,
-	})
-	Crew.release(state, handle)
-	commit()
-	local bot = bots[handle]
-	local waits: string? = nil
-	if not bot then
-		waits = "its definition has a problem: " .. (problems[handle] or "")
-	elseif bot.paused or state.paused then
-		waits = "it is paused"
-	end
-	return { ok = true, waits = waits }
-end
-
--- A handle for `name` that no bot has yet.
-local function free_handle(name: string): string?
-	local base = Def.slug(name)
-	if base == "" then
-		return nil
-	end
-	local handle, n = base, 2
-	while tern.fs.exists(join(BOTS_DIR, handle)) do
-		handle = string.sub(base, 1, 29) .. "-" .. n
-		n += 1
-	end
-	return handle
-end
-
--- Makes a bot from what the form (or the palette command) gave. Returns its handle, or nil, the field that
--- is wrong and why.
-local function make_bot(fields: { [string]: any }, t: number): (string?, string?, string?)
-	local name = if blank(fields.name) then "" else trim(fields.name)
-	local handle: string? = if type(fields.handle) == "string" and fields.handle ~= "" then fields.handle else free_handle(name)
-	if name == "" and not handle then
-		return nil, "name", "Give it a name."
-	elseif not handle or not Def.is_handle(handle) then
-		return nil, "name", "A name needs a letter or a digit: its handle is made from it (lowercase letters, digits and dashes, at most 32)."
-	elseif blank(fields.job) then
-		return nil, "job", "Say what it looks after and what it should do about it."
-	elseif blank(fields.cwd) then
-		return nil, "cwd", "Say which folder it works in."
-	elseif not tern.fs.exists(expand(trim(fields.cwd))) then
-		return nil, "cwd", "That folder does not exist."
-	end
-	local folder = join(BOTS_DIR, handle)
-	if tern.fs.exists(folder) then
-		return nil, "name", `@{handle} exists already.`
-	end
-	local raw = Def.template({
-		handle = handle,
-		name = if name == "" then handle else name,
-		role = if blank(fields.role) then "" else trim(fields.role),
-		job = trim(fields.job),
-		cwd = trim(fields.cwd),
-		command = if blank(fields.command) then nil else trim(fields.command),
-		routine = fields.routine,
-	})
-	local _, problem = Def.validate(raw, handle, spec_problem)
-	if problem then
-		return nil, if string.find(problem, "routines", 1, true) then "check" else "name", problem
-	end
-	local ok, err = pcall(function()
-		tern.fs.mkdir(folder)
-		tern.fs.write(join(folder, "bot.json"), Def.encode(raw))
-	end)
-	if not ok then
-		return nil, "name", first_line(err)
-	end
-	scan(t)
-	act_add(handle, "setup", "You made this bot", if fields.start then `from “{fields.start}”` else nil, t)
-	commit()
-	return handle, nil, nil
 end
 
 -- A check that outlived the VM that started it (a reload) answers here.
@@ -2096,6 +2180,10 @@ tern.block.define("crew", {
 		end
 		if args[1] == "new" then
 			pane.form = bot_form("assistant", cx.cwd)
+		elseif args[1] == "bot" and type(args[2]) == "string" and sources[args[2]] ~= nil then
+			-- Opened for one bot (a `tern-bots:bot/<handle>/<view>` link): that bot, on that view.
+			pane.selected = args[2]
+			pane.tab = if args[3] and table.find(Page.TABS, args[3]) then args[3] else "chat"
 		end
 		panes[cx.pane] = pane
 		read_notes()
@@ -2168,6 +2256,30 @@ tern.on("message", function(ev: HostMessage, _cx: EffectCx): any
 		pcall(function()
 			pane.cx:render()
 		end)
+		return { ok = true }
+	elseif data.op == "show" then
+		-- A `tern-bots:bot/<handle>/<view>` link: says whether there is such a bot and such a view, and has
+		-- the pane the window found (if it found one) pick the bot and show the view.
+		local handle, view = data.handle, data.view
+		if type(handle) ~= "string" or sources[handle] == nil then
+			return { error = `There is no bot @{first_line(handle)}.` }
+		elseif view ~= nil and not table.find(Page.TABS, view) then
+			return { error = `Bots has no view "{first_line(view)}": it has chat, routines, memory, skills, activity and setup.` }
+		end
+		if data.pane ~= nil then
+			local pane = if type(data.pane) == "number" then panes[data.pane] else nil
+			if not pane then
+				return { error = "That pane shows no Bots block." }
+			end
+			pane.form, pane.recipe, pane.confirm, pane.setup = nil, nil, nil, nil
+			select_bot(pane, handle)
+			if view then
+				set_tab(pane, view)
+			end
+			pcall(function()
+				pane.cx:render()
+			end)
+		end
 		return { ok = true }
 	elseif data.op == "pause_all" then
 		state.paused = data.value == true

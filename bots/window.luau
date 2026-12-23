@@ -1,7 +1,7 @@
 --!strict
 -- Window half: asks the host half for wakes and hands each one to its bot's agent (the only place that can:
 -- agents are reached through a window), and tells it what the bots' agents say and do. Plus the commands, the
--- status segment, the links the block opens (`tern-bots:pane/<id>`, `tern-bots:stop/<id>`) and Carly's
+-- status segment, the links (`tern-bots:pane/<id>`, `tern-bots:stop/<id>`, `tern-bots:bot/<handle>/<view>`) and Carly's
 -- `bots()` and `wake(handle, text)`.
 --
 -- Nothing is kept here: which wakes wait, which are out and what became of them is the host half's, in
@@ -311,7 +311,40 @@ local function report(cx: WindowCx, what: string, answer: any, err: string?): bo
 	return true
 end
 
+-- The pane of this session that shows the Bots block, if one does.
+local function bots_pane(cx: WindowCx): number?
+	for _, pane in cx.session:panes() do
+		if pane.block == KIND and not pane.parked then
+			return pane.pane
+		end
+	end
+	return nil
+end
+
+-- `tern-bots:bot/<handle>` and `tern-bots:bot/<handle>/<view>`, from any plugin's pane: the Bots pane with
+-- that bot picked, on that view. The host half says whether there is such a bot and such a view, and tells
+-- the pane that is open; with none open, one opens for that bot.
+local function show_bot(cx: WindowCx, handle: string, view: string?)
+	local there = bots_pane(cx)
+	send(cx, { op = "show", handle = handle, view = view, pane = there }, function(answer, err, fresh)
+		local problem = problem_of(answer, err)
+		if problem then
+			fresh:toast("warning", "That link shows no bot", problem)
+		elseif there then
+			fresh.layout:focus(there)
+		elseif fresh:new_block(KIND, if view then { "bot", handle, view } else { "bot", handle }, "beside") == nil then
+			fresh:toast("error", "Bots could not open", "Its host half is not loaded: see Preferences › Plugins.")
+		end
+	end)
+end
+
 tern.route.link(function(link: LinkRequest, cx: WindowCx): RouteDecision?
+	local shown = string.match(link.url, "^tern%-bots:bot/(.+)$")
+	if shown then
+		local handle, view = string.match(shown, "^([^/]*)/?(.*)$")
+		show_bot(cx, handle or "", if view and view ~= "" then view else nil)
+		return { handled = true }
+	end
 	local working = tonumber(string.match(link.url, "^tern%-bots:stop/(%d+)$"))
 	if working then
 		-- Stop in the pane: the agent's turn ends, its block and its conversation stay.
@@ -337,11 +370,10 @@ end)
 -- Shows the Bots block, opening it (with `args`) when this session has none. Returns its pane and whether
 -- it was there already; nil when it could not open.
 local function show(cx: WindowCx, args: { string }?): (number?, boolean)
-	for _, pane in cx.session:panes() do
-		if pane.block == KIND and not pane.parked then
-			cx.layout:focus(pane.pane)
-			return pane.pane, true
-		end
+	local there = bots_pane(cx)
+	if there then
+		cx.layout:focus(there)
+		return there, true
 	end
 	local opened = cx:new_block(KIND, args, "beside")
 	if opened == nil then
@@ -395,8 +427,8 @@ local function export_tail(...: any): (WindowCx, ExportCall)
 end
 
 tern.carly.export("bots", {
-	sig = "bots(): { { handle: string, name: string, state: string, problem: string?, job: string?, next: string?, quiet_at: string?, last_wake: { at: string, trigger: string }?, waiting: number, pane: number? } }",
-	doc = "The owner's bots: each one's state (off, paused, outside hours, idle, checking, waiting its turn, waiting for a window, working, needs you), when it next checks or fires, when its check last found nothing, its last wake and why. Times are UTC.",
+	sig = "bots(): { { handle: string, name: string, role: string?, folder: string?, enabled: boolean?, paused: boolean?, state: string, problem: string?, job: string?, next: string?, quiet_at: string?, last_wake: { at: string, trigger: string }?, waiting: number, pane: number?, ask: { id: string, text: string, choices: { string }?, at: string }?, working_since: string? } }",
+	doc = "The owner's bots: each one's role and folder, its state (off, paused, outside hours, idle, checking, waiting its turn, waiting for a window, working, needs you) and since when it works, when it next checks or fires, when its check last found nothing, its last wake and why, and the question it waits on the owner for (ask). A bot whose definition does not validate has a problem and no job. Times are UTC.",
 }, function(...: any): any
 	local cx, call = export_tail(...)
 	send(cx, { op = "bots" }, function(answer, err, _fresh)

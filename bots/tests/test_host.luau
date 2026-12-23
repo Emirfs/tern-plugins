@@ -294,7 +294,14 @@ do
 
 	-- The directory other tools read.
 	local directory = serde.decode("json", world.files["/data/bots.json"])
-	check.same(directory, { v = 1, bots = { { handle = "solo", name = "Solo", enabled = true, paused = false, pane = pane } } }, "bots.json lists the bot with its pane")
+	check.eq(directory.v, 1, "bots.json has its version")
+	check.eq(#directory.bots, 1, "and lists the bot")
+	local listed = directory.bots[1]
+	check.same(
+		{ listed.handle, listed.name, listed.enabled, listed.paused, listed.pane },
+		{ "solo", "Solo", true, false, pane },
+		"with the keys it always had, its pane among them"
+	)
 end
 
 -- A window that took a wake and never answered (closed, reloaded) loses it: the wake goes out again.
@@ -582,7 +589,7 @@ do
 	check.truthy(string.find(by_handle.misfiled.problem, "they must match", 1, true), "and a handle that is not its folder's name")
 	check.eq(by_handle.sound.state, "checking", "the valid bot is checking")
 	local directory = serde.decode("json", world.files["/data/bots.json"])
-	check.eq(#directory.bots, 1, "bots.json lists only the bot that runs")
+	check.eq(#directory.bots, 6, "bots.json lists every bot, also one that cannot run")
 
 	-- A wake for a bot with a broken definition waits until the definition is fixed.
 	h.finish(h.procs[1], { quiet = true, failed = false, text = "" })
