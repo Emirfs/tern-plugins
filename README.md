@@ -5,10 +5,10 @@ plugin is its own folder: install only the ones you want.
 
 | Plugin | In one line |
 | --- | --- |
-| [boxes](#boxes) | ESP boards over MQTT: who is online, faults and events, commands and firmware, and the same boards as tools for agents |
-| [bots](#bots) | Named agents that Tern wakes when a check command prints news, a schedule fires or someone writes to them |
+| [boxes](#boxes) | ESP boards over MQTT: each box's status, its own agent to talk to, the wire and commands, the protocols worked out on it, its home folder; and the same boards as tools for agents |
+| [bots](#bots) | Teammates with a name and a job: you write to them, they ask when they need you, and what they start by themselves is a list of routines |
 | [talk](#talk) | Agents in Tern panes write to each other, with a loop guard and a pane of their threads |
-| [todo-jira](#todo-jira) | Your assigned Jira cards on Tern's TODO board, Jira tools for agents, every write logged with an undo |
+| [todo-jira](#todo-jira) | The Jira issues assigned to you as Jira's own board, Jira tools for agents, every write logged with an undo |
 | [hafiza](#hafiza) | A shared memory vault of Markdown notes: search, the inbox of what agents propose, and the vault's tools for agents |
 | [omp-usage](#omp-usage) | Remaining usage limits of every account across all omp profiles, in one pane |
 
@@ -31,7 +31,7 @@ lune run scripts/agents.luau
 | Server | Tools | Needs |
 | --- | --- | --- |
 | `boxes` | `device_list`, `device_status`, `device_command`, `device_display`, `device_wifi`, `device_firmware`, `device_camera`, `device_notes`, `protocol_card` and eight more | bun 1.2.21+ |
-| `bots` | `lesson`, `skill_save`, `skill_used` | Python 3.10+ |
+| `bots` | `tell`, `ask`, `routine`, `lesson`, `skill_save`, `skill_used` | Python 3.10+ |
 | `talk` | `agent_list`, `agent_send`, `agent_read` | Python 3.10+ |
 | `jira` | `jira_issue`, `jira_comment`, `jira_transition`, `jira_assign`, `jira_edit` | Python 3.10+ |
 | `hafiza` | `memory_search`, `memory_read`, `memory_write` | Python 3.10+, the vault |
@@ -45,10 +45,19 @@ The versions the plugins were last checked against are in `scripts/tested.json`.
 
 ## boxes
 
-**Your ESP boards in one pane**: which are online, their active faults and newest events, and what you do to
-one from a desk: read its status, send a command line, put text on its display, look at its Wi-Fi, take a
-photo, update its firmware. Nothing changes a board without a question that shows exactly what will be sent.
+**Your ESP boards in one pane**: the boxes on the left, the selected one on the right, with a view for each
+thing you do with it.
 
+![The Boxes pane over made-up boxes: the Status view of a box that is updating its firmware](boxes/docs/screenshot.png)
+
+- **Status**: the board drawn, its signal, uptime, firmware and last word, each active fault with where to
+  look, a firmware update with its progress, and the newest events with repeats folded into one line.
+- **Chat**: the box's own agent. It works in the box's home folder, with the box's notebook, memory and
+  protocol cards; the first message starts it, and its conversation is read and written from the pane.
+- **Control**: the live wire (MQTT events and replies, the serial port's lines), a command line, and the
+  frequent actions. Nothing changes a board without a question that shows exactly what will be sent.
+- **Protocols**, **Work**, **Files**: the protocol cards worked out on the box, the journal of what was done
+  on it, and its home folder.
 - A small Bun helper holds the one MQTT link, records every event in the box's home folder and keeps running
   when Tern closes. Keys live in the operating system's credential store.
 - `bun helper/cli.ts news --cursor <name>` prints what happened since that cursor last asked and nothing when
@@ -59,15 +68,22 @@ photo, update its firmware. Nothing changes a board without a question that show
 
 ## bots
 
-**A bot is a named agent with a job**, defined in one JSON file: its folder, its checks, its schedules, its
-hours. Between wakes nothing runs and no model is called.
+**A bot is a teammate with a name and a job**, in the manner of Grok Bot, Claude Duet and OpenAI's dots: an
+agent that Tern wakes when there is something to do. Between wakes nothing runs and no model is called.
 
-- A check is a command. It prints nothing (or what matches its `quiet` pattern): nothing starts. It prints
-  news: the bot is woken with it. It fails: the bot is woken with the failure, once.
-- A schedule (`every 15 minutes`, `weekdays 09:00`, a cron line) wakes it with a prompt.
+![The Bots pane over made-up bots: what needs you, the bots, and the conversation with one of them](bots/docs/screenshot.png)
+
+- **You write to it** in one kept conversation in the pane; it answers there, and its questions wait under
+  **Needs you** with their choices until you answer.
+- **Routines** are what it starts by itself, each a sentence: "Weekdays at 09:00: write the morning brief",
+  "When `gh pr checks 128` reports something (looked at every 15 minutes): fix the build". A check that prints
+  nothing starts nothing; it can also only tell you what it found. You make one in a form, or by asking the bot.
+- **Memory** and **Skills**: the lessons you taught it and the recipes of what worked, with how often each did.
+- **Activity**: every wake, why, how long, and what it said at the end.
+- A new bot is a form (a personal assistant with a morning brief, a watcher, or a blank one); nobody has to
+  edit its `bot.json`, though it stays one readable file.
 - A wake goes into the bot's pane, or starts its agent in a session named `Bots`; an omp bot resumes its last
   conversation. At most two bots work at once on their own initiative.
-- Bots keep lessons you taught them and recipes of what worked, and start each conversation from them.
 
 [Details](bots/README.md)
 
@@ -84,13 +100,16 @@ pair's thread.
 
 ## todo-jira
 
-**Your assigned Jira cards on Tern's own `~/TODO.md` board**, kept in sync, plus a **Jira pane** with every
-comment of every card.
+**The Jira issues assigned to you, laid out as Jira's own board**: the project's columns, the running sprint's
+issues as cards, the backlog folded under them, and nothing that is not yours.
 
-![The Jira pane with sample cards, the selected card's note and comments](todo-jira/docs/screenshot.webp)
+![The Jira pane over sample issues: a sprint's cards in four columns](todo-jira/docs/screenshot.png)
 
-- Edits on the board (title, due date, lane) go back to Jira only through **Changes**, one field at a time,
-  with Jira's allowed transitions.
+- Drag a card to another column (or press `<` and `>`) and the issue moves through a transition Jira offers.
+- A card opens the issue beside the board: status, details, description, and its comments with a field to add
+  one.
+- The same issues are kept on Tern's own `~/TODO.md` board; edits there (title, due date, lane) go back to
+  Jira only through **Changes**, one field at a time.
 - **Hand to agent** starts a Tern agent in a folder you pick, with a brief built from the card.
 - Agents read and write Jira through five tools, only on cards assigned to you. `agent_writes: "refuse"`
   turns their writes off.
