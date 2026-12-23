@@ -30,6 +30,8 @@ export type World = {
 	ask_status: string,
 	start_error: string?,
 	tab_names: { [number]: string },
+	-- Environment variables the halves see, beside HOME.
+	env: { [string]: string },
 }
 
 export type Proc = { argv: { string }, opts: any, done: (any) -> () }
@@ -41,6 +43,8 @@ export type Host = {
 	procs: { Proc },
 	opened: { string },
 	toasts: { string },
+	-- Every op the block sent with cx:frame.
+	frames: { any },
 	cx: any,
 	-- Fires the timer: one tick of the scheduler.
 	tick: () -> (),
@@ -87,6 +91,7 @@ function stub.world(): World
 		started = {},
 		ask_status = "accepted",
 		tab_names = {},
+		env = {},
 	}
 end
 
@@ -204,15 +209,41 @@ end
 
 local function nodes(): any
 	local ui: { [string]: any } = {}
-	for _, kind in { "text", "col", "row", "rule", "table", "list", "card", "section", "kv", "badge", "button", "overflow" } do
+	for _, kind in { "text", "col", "row", "rule", "table", "list", "card", "section", "kv", "badge", "button", "overflow", "md", "code" } do
 		ui[kind] = function(...: any): any
 			return { k = kind, a = { ... } }
 		end
+	end
+	ui.node = function(kind: string, props: any, children: any): any
+		return { k = kind, p = props, c = children }
 	end
 	ui.span = function(t: string, s: string?): any
 		return { t = t, s = s }
 	end
 	return ui
+end
+
+--- The node with id `id` in a region (`main`, `dock` or `layer`) of a view: ids follow the keys, as Tern's do.
+function stub.find(view: any, id: string): any
+	local node: any = nil
+	for part in string.gmatch(id, "[^%.]+") do
+		if node == nil then
+			node = view[part]
+		else
+			local found: any = nil
+			for i, child in node.c or {} do
+				local key = if child.p and child.p.key ~= nil then tostring(child.p.key) else tostring(i - 1)
+				if key == part then
+					found = child
+				end
+			end
+			node = found
+		end
+		if node == nil then
+			return nil
+		end
+	end
+	return node
 end
 
 --- All text in a view, line by line.
@@ -265,7 +296,7 @@ local function base(world: World, timers: { () -> () }, hooks: { [string]: (...a
 		runtime = { os = "linux" },
 		plugin = { id = "bots", name = "Bots", dir = "/plugin", data = "/data" },
 		getenv = function(name: string): string?
-			return if name == "HOME" then "/home/owner" else nil
+			return world.env[name] or (if name == "HOME" then "/home/owner" else nil)
 		end,
 		json = {
 			encode = function(value: any, pretty: boolean?): string
@@ -277,6 +308,7 @@ local function base(world: World, timers: { () -> () }, hooks: { [string]: (...a
 			array = function(t: any?): any
 				return t or {}
 			end,
+			null = serde.decode("json", "null"),
 		},
 		log = { warn = function() end, info = function() end, error = function() end, debug = function() end },
 		fs = file_system(world),
@@ -300,6 +332,7 @@ function stub.host(root: string, world: World): Host
 		procs = {},
 		opened = {},
 		toasts = {},
+		frames = {},
 		cx = nil,
 		tick = function() end,
 		send = function(): any
@@ -332,9 +365,15 @@ function stub.host(root: string, world: World): Host
 	}
 	h.cx = {
 		pane = 1,
-		cols = 120,
-		rows = 40,
+		cols = 240,
+		rows = 60,
+		cwd = "/work",
 		render = function() end,
+		frame = function(_self: any, ops: { any })
+			for _, op in ops do
+				table.insert(h.frames, op)
+			end
+		end,
 		open = function(_self: any, target: string)
 			table.insert(h.opened, target)
 		end,

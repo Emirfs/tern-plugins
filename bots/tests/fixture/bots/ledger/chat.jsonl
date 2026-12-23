@@ -1,0 +1,3 @@
+{"at": {{now-10800}}, "kind": "owner", "text": "What blocks 2.4?"}
+{"at": {{now-10680}}, "kind": "bot", "via": "tell", "text": "One thing: PR 209 *Drop the legacy bootloader path* is not merged. Everything else on the checklist is done."}
+{"at": {{now-720}}, "kind": "ask", "id": "7c2e", "text": "PR 209 has been red for two days because the Windows runner is offline. The release is planned for tomorrow. What should I do with it on the checklist?", "choices": ["Move it to 2.5", "Keep it and wait", "Ask Mira to merge without CI"]}

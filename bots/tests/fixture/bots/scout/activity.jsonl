@@ -1,0 +1,3 @@
+{"at": {{now-7200}}, "kind": "wake", "text": "A routine started it.", "detail": "When `git fetch -q && git log --oneline HEAD..origin/main` reports something: Review the new commits."}
+{"at": {{now-6895}}, "kind": "turn", "text": "Its turn ended after 5 min", "detail": "Two commits landed; I opened PR 214."}
+{"at": {{now-265}}, "kind": "wake", "text": "You wrote to it.", "detail": "Does 8d07e41 also change the bootloader's buffer?"}

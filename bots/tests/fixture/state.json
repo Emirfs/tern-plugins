@@ -1,0 +1,55 @@
+{
+	"v": 1,
+	"paused": false,
+	"seq": 31,
+	"seen": [],
+	"problems": [],
+	"bots": {
+		"atlas": {
+			"checks": [
+				{ "id": "r2", "command": "gh pr list --search review-requested:@me --json number,title", "next": {{now+540}}, "at": {{now-1260}}, "output": "The command ended with exit code 4.\ngh: not logged in to github.com. Run gh auth login.", "failure": "The command ended with exit code 4.\ngh: not logged in to github.com. Run gh auth login." }
+			],
+			"schedules": [
+				{ "id": "r1", "spec": "weekdays 09:00", "last": {{now-7200}} },
+				{ "id": "r3", "spec": "fri 16:00" },
+				{ "id": "r4", "spec": "every 2 hours" }
+			],
+			"pending": [],
+			"wake": { "at": {{now-600}}, "trigger": "owner" }
+		},
+		"beacon": {
+			"checks": [
+				{ "id": "r1", "command": "python boxes_news.py", "next": {{now+420}}, "at": {{now-900}}, "output": "fa-demo-02: fault F02 (STM held in its bootloader) since 08:41" }
+			],
+			"schedules": [],
+			"pending": [],
+			"wake": { "at": {{now-900}}, "trigger": "check" }
+		},
+		"ledger": {
+			"checks": [],
+			"schedules": [ { "id": "r1", "spec": "daily 17:00", "last": {{now-780}} } ],
+			"pending": [],
+			"wake": { "at": {{now-780}}, "trigger": "schedule" }
+		},
+		"scout": {
+			"checks": [
+				{ "id": "r1", "command": "git fetch -q && git log --oneline HEAD..origin/main", "next": {{now+300}}, "at": {{now-600}}, "quietAt": {{now-600}}, "output": "" }
+			],
+			"schedules": [],
+			"pending": [],
+			"turn": { "at": {{now-265}}, "trigger": "owner", "forced": true, "seen": true },
+			"tail": [
+				{ "title": "I read the commit first, then the bootloader's side of the transfer." },
+				{ "title": "bash", "target": "git show 8d07e41 --stat" },
+				{ "title": "read", "target": "bootloader/src/ota.c" },
+				{ "title": "grep", "target": "OTA_CHUNK_MAX" }
+			],
+			"wake": { "at": {{now-265}}, "trigger": "owner" }
+		},
+		"tally": {
+			"checks": [],
+			"schedules": [ { "id": "r1", "spec": "mon 08:30" } ],
+			"pending": []
+		}
+	}
+}

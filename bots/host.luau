@@ -1,24 +1,29 @@
 --!strict
--- The scheduler and the `crew` block. Every two seconds: read the bots' definitions, take in wake files and
--- what windows did with the wakes they took, fire the schedules that are due and start the checks that are
--- due. A window half asks for work with a `poll` message; exactly one window gets each wake.
+-- The scheduler and the `crew` block. Every two seconds: read the bots' definitions, take in wake files, what
+-- the bots' tools left (`told/`, `requests/`) and what windows did with the wakes they took, fire the
+-- routines that are due and start the checks that are due. A window half asks for work with a `poll` message;
+-- exactly one window gets each wake.
 --
 -- The rules are in `lib/crew` (no I/O), the timing grammar in `lib/cron`, every word a bot reads in
--- `lib/text`. This file owns the files, the timer and the processes, and is the only writer of
--- `state.json` and `bots.json`.
+-- `lib/text`, the pane's nodes in `lib/page`. This file owns the files, the timer and the processes, and is
+-- the only writer of `state.json`, `bots.json` and each bot's `chat.jsonl` and `activity.jsonl`.
 --
--- Keys of the block: j/k move, w wake, p pause or resume, o on or off, c run its checks, e definition,
--- f folder, g (or enter) its pane.
+-- Keys of the block: up/down pick a bot, tab (or [ and ]) the view, enter writes or opens, n new bot, w wake,
+-- p pause, s stop; each view's own keys are in its key legend.
 
 local Crew = require("./lib/crew")
 local Cron = require("./lib/cron")
 local Def = require("./lib/def")
+local Edit = require("./lib/edit")
+local Form = require("./lib/form")
+local Log = require("./lib/log")
+local Page = require("./lib/page")
+local Routine = require("./lib/routine")
 local Text = require("./lib/text")
 
 type Bot = Def.Bot
 type BotState = Crew.BotState
-
-local ui = tern.ui
+type Entry = Log.Entry
 
 local TICK_MS = 2000
 -- check.py stops a command at 120 s; this only ends a check.py that hangs itself.
@@ -26,9 +31,15 @@ local CHECK_PROCESS_MS = 150 * 1000
 local DEFINITION_BYTES = 256 * 1024
 local WAKE_BYTES = 64 * 1024
 local WAKE_CHARS = 16000
--- A wake file that does not read as JSON may still be on its way: it gets this long before it is called broken.
+local LOG_BYTES = 4 * 1024 * 1024
+-- What a bot says to the owner in one go, and the last words kept of a turn.
+local SAID_CHARS = 12000
+-- A file that does not read as JSON may still be on its way: it gets this long before it is called broken.
 local WAKE_SETTLE_S = 4
-local LESSONS_SHOWN = 30
+-- An answer to a tool's request nobody fetched is removed after this long.
+local ANSWER_KEPT_S = 120
+-- How long the list of an agent's MCP servers is believed.
+local TOOLS_FRESH_S = 30
 
 local SEP = if tern.runtime.os == "windows" then "\\" else "/"
 
@@ -42,6 +53,11 @@ local BOTS_DIR = join(DATA, "bots")
 local WAKE_DIR = join(DATA, "wake")
 -- What a window did with a delivery, one file each: `{"v": 1, "id", "result", "pane"?, "error"?}`.
 local TAKEN_DIR = join(DATA, "taken")
+-- What a bot's tools said: `{"v": 1, "id", "handle", "kind", "text", …}` (bots_mcp.py writes them).
+local TOLD_DIR = join(DATA, "told")
+-- A tool's request to change a routine, and this half's answer to it under the same name.
+local REQUESTS_DIR = join(DATA, "requests")
+local ANSWERS_DIR = join(DATA, "answers")
 local STATE_FILE = join(DATA, "state.json")
 local DIRECTORY_FILE = join(DATA, "bots.json")
 
@@ -61,6 +77,10 @@ end
 
 local function first_line(value: any): string
 	return string.match(tostring(value), "^[^\r\n]*") or ""
+end
+
+local function trim(text: string): string
+	return string.match(text, "^%s*(.-)%s*$") or text
 end
 
 local function blank(value: any): boolean
@@ -86,18 +106,64 @@ local function expand(path: string): string
 	return path
 end
 
-local function with(node: Node, props: { [string]: any }): Node
-	local p: { [string]: any } = node.p or {}
-	for k, v in props do
-		p[k] = v
+local function iso(at: number?): string?
+	return if at then os.date("!%Y-%m-%dT%H:%M:%SZ", at) :: string else nil
+end
+
+---------------------------------------------------------------------------
+-- A data folder to start from (development): `TERN_BOTS_SEED` names a folder whose files are copied into an
+-- empty data folder once, so a headless run has bots to show. In them `{{now-90}}` is the moment 90 seconds
+-- ago and `{{now+600}}` the one in ten minutes (epoch seconds), and `{{iso-90}}` the same as a UTC time.
+-- A seeded folder is for looking at: while the variable is set no wake is handed to a window and no check
+-- command runs, so a scenario never starts an agent or a made-up command (a headless Tern would run both).
+
+local LOOK_ONLY = not blank(tern.getenv("TERN_BOTS_SEED"))
+
+local function seed()
+	local from = tern.getenv("TERN_BOTS_SEED")
+	if not from or from == "" then
+		return
 	end
-	node.p = p
-	return node
+	-- A relative path starts at the plugin's folder.
+	if not string.match(from, "^[/\\]") and not string.match(from, "^%a:") then
+		from = join(tern.plugin.dir, from)
+	end
+	local has, names = pcall(tern.fs.list, BOTS_DIR)
+	if has and #names > 0 then
+		return
+	elseif not tern.fs.exists(from) then
+		tern.log.warn("bots: TERN_BOTS_SEED names no folder", from)
+		return
+	end
+	local t = now()
+	local function copy(source: string, target: string)
+		local is_dir, entries = pcall(tern.fs.list, source)
+		if is_dir then
+			tern.fs.mkdir(target)
+			for _, name in entries do
+				copy(join(source, name), join(target, name))
+			end
+			return
+		end
+		local text = tern.fs.read(source, LOG_BYTES)
+		text = string.gsub(text, "{{now([%+%-]?%d*)}}", function(offset: string): string
+			return string.format("%d", t + (tonumber(offset) or 0))
+		end)
+		text = string.gsub(text, "{{iso([%+%-]?%d*)}}", function(offset: string): string
+			return iso(t + (tonumber(offset) or 0)) :: string
+		end)
+		tern.fs.write(target, text)
+	end
+	local ok, err = pcall(copy :: any, from, DATA)
+	if not ok then
+		tern.log.warn("bots: cannot copy the seed folder", first_line(err))
+	end
 end
 
 ---------------------------------------------------------------------------
 -- What is known
 
+seed()
 local state = Crew.load(read_json(STATE_FILE, 8 * 1024 * 1024), now())
 -- Folders under `bots/` that hold a bot.json, sorted.
 local order: { string } = {}
@@ -111,11 +177,22 @@ local refused: { [string]: string } = {}
 -- The bots that run, and the problem of each one that does not.
 local bots: { [string]: Bot } = {}
 local problems: { [string]: string } = {}
+-- What each definition calls its bot, as far as its file reads: a broken one still has a name to show.
+local called: { [string]: string } = {}
+-- Each bot's conversation and activity, read once and written by this half alone.
+local chats: { [string]: { Entry } } = {}
+local activity: { [string]: { Entry } } = {}
 
-type Notes = { lessons: { Text.Lesson }, recipes: { Text.Recipe } }
-type Pane = { cx: BlockCx, selected: string? }
+type Pane = Page.Pane & { cx: BlockCx, sent_focus: string?, to_end: boolean? }
 local panes: { [number]: Pane } = {}
-local notes: { [string]: Notes } = {}
+local notes: { [string]: Page.Notes } = {}
+
+local function selected_of(pane: Pane): string?
+	if pane.selected and sources[pane.selected] then
+		return pane.selected
+	end
+	return order[1]
+end
 
 local function spec_problem(spec: string): string?
 	local parsed_spec, why = Cron.parse(spec)
@@ -128,7 +205,71 @@ local function spec_problem(spec: string): string?
 	return nil
 end
 
--- Reads the definitions. One that does not validate is kept out of `bots` with its problem.
+---------------------------------------------------------------------------
+-- What is written
+
+local written: { [string]: string } = {}
+
+local function put(file: string, text: string)
+	if written[file] == text then
+		return
+	end
+	local ok, err = pcall(tern.fs.write :: any, file, text)
+	if ok then
+		written[file] = text
+	else
+		tern.log.warn("bots: cannot write", file, first_line(err))
+	end
+end
+
+local function persist()
+	local live = state.live
+	state.live = nil :: any
+	local ok, text = pcall(tern.json.encode, state, true)
+	state.live = live
+	if ok then
+		put(STATE_FILE, text)
+	else
+		tern.log.warn("bots: cannot encode the state", first_line(text))
+	end
+end
+
+local function read_log(handle: string, name: string): { Entry }
+	local ok, text = pcall(tern.fs.read, join(BOTS_DIR, handle, name), LOG_BYTES)
+	return if ok then Log.parse(text, tern.json.decode) else {}
+end
+
+local function encode_line(value: any): string
+	return tern.json.encode(value)
+end
+
+--- Adds an entry to the bot's conversation.
+local function chat_add(handle: string, entry: Entry)
+	local entries = chats[handle]
+	if not entries then
+		return
+	end
+	Log.add(entries, entry, Log.CHAT_KEPT)
+	put(join(BOTS_DIR, handle, "chat.jsonl"), Log.encode(entries, encode_line))
+	for _, pane in panes do
+		if selected_of(pane) == handle then
+			pane.to_end = true
+		end
+	end
+end
+
+--- Adds an entry to the bot's activity.
+local function act_add(handle: string, kind: string, text: string, detail: string?, at: number?)
+	local entries = activity[handle]
+	if not entries then
+		return
+	end
+	Log.add(entries, { at = at or now(), kind = kind, text = text, detail = detail }, Log.ACTIVITY_KEPT)
+	put(join(BOTS_DIR, handle, "activity.jsonl"), Log.encode(entries, encode_line))
+end
+
+-- Reads the definitions. One that does not validate is kept out of `bots` with its problem. A version 1 file
+-- that validates is written back as version 2 once, in place; what it was stays beside it as `bot.v1.json`.
 local function scan(t: number)
 	local ok, names = pcall(tern.fs.list, BOTS_DIR)
 	if not ok then
@@ -141,6 +282,9 @@ local function scan(t: number)
 		if tern.fs.exists(file) then
 			found[name] = true
 			table.insert(order, name)
+			if not chats[name] then
+				chats[name], activity[name] = read_log(name, "chat.jsonl"), read_log(name, "activity.jsonl")
+			end
 			local read, text = pcall(tern.fs.read, file, DEFINITION_BYTES)
 			if not read then
 				sources[name], parsed[name] = "", nil
@@ -149,10 +293,18 @@ local function scan(t: number)
 				sources[name], refused[name] = text, nil
 				local decoded, raw = pcall(tern.json.decode, text)
 				local bot: Bot?, problem: string? = nil, nil
+				called[name] = if decoded and type(raw) == "table" and not blank(raw.name) then raw.name else nil
 				if decoded then
 					bot, problem = Def.validate(raw, name, spec_problem)
 				else
 					problem = "bot.json is not valid JSON: " .. first_line(raw)
+				end
+				if bot and Def.is_v1(raw) then
+					local upgraded = Def.encode(Def.upgrade(raw))
+					local kept = pcall(tern.fs.write :: any, join(BOTS_DIR, name, "bot.v1.json"), text)
+					if kept and pcall(tern.fs.write :: any, file, upgraded) then
+						sources[name] = upgraded
+					end
 				end
 				parsed[name], broken[name] = bot :: Bot, problem :: string
 				if bot then
@@ -170,7 +322,8 @@ local function scan(t: number)
 	for name in sources do
 		if not found[name] then
 			sources[name], parsed[name], broken[name], refused[name] = nil, nil, nil, nil
-			bots[name], problems[name], notes[name] = nil, nil, nil
+			bots[name], problems[name], notes[name], called[name] = nil, nil, nil, nil
+			chats[name], activity[name] = nil, nil
 			state.bots[name] = nil
 		end
 	end
@@ -217,35 +370,6 @@ end
 local function read_notes()
 	for _, handle in order do
 		notes[handle] = { lessons = lessons_of(handle), recipes = recipes_of(handle) }
-	end
-end
-
----------------------------------------------------------------------------
--- What is written
-
-local written: { [string]: string } = {}
-
-local function put(file: string, text: string)
-	if written[file] == text then
-		return
-	end
-	local ok, err = pcall(tern.fs.write :: any, file, text)
-	if ok then
-		written[file] = text
-	else
-		tern.log.warn("bots: cannot write", file, first_line(err))
-	end
-end
-
-local function persist()
-	local live = state.live
-	state.live = nil :: any
-	local ok, text = pcall(tern.json.encode, state, true)
-	state.live = live
-	if ok then
-		put(STATE_FILE, text)
-	else
-		tern.log.warn("bots: cannot encode the state", first_line(text))
 	end
 end
 
@@ -300,6 +424,19 @@ local function commit()
 	end
 end
 
+-- The routine a wake came from, as its sentence.
+local function routine_words(handle: string, id: string?): string?
+	local bot = parsed[handle]
+	if bot then
+		for _, routine in bot.routines do
+			if routine.id == id then
+				return Routine.sentence(routine)
+			end
+		end
+	end
+	return nil
+end
+
 ---------------------------------------------------------------------------
 -- Checks
 
@@ -326,11 +463,14 @@ local function check_ended(tag: string, reply: any, failure: string?)
 		return
 	end
 	local bot = bots[handle]
+	local cs = Crew.of(state, handle).checks[index]
+	local failed_before = cs and cs.failure
 	if not bot then
 		Crew.check_dropped(state, handle, index)
 	elseif reply and type(reply.problem) == "string" then
 		-- Its "nothing new" pattern is no regular expression: the command did not run, and will not.
-		refused[handle] = `checks[{index}].quiet: {reply.problem}`
+		local check = bot.checks[index]
+		refused[handle] = `routines[{if check then check.routine else index}].when.quiet: {reply.problem}`
 		Crew.check_dropped(state, handle, index)
 		scan(now())
 	elseif reply and type(reply.text) == "string" then
@@ -339,6 +479,10 @@ local function check_ended(tag: string, reply: any, failure: string?)
 	else
 		local text = "The check command could not run: " .. (failure or "check.py gave no answer.")
 		Crew.check_done(state, bot, index, { quiet = false, failed = true, text = text }, now())
+	end
+	-- A failure is written down once, not every time it repeats.
+	if cs and cs.failure and cs.failure ~= failed_before then
+		act_add(handle, "failure", `Its check \`{cs.command}\` failed`, Text.clip(cs.failure, 300))
 	end
 	commit()
 end
@@ -370,6 +514,9 @@ local function run_check(bot: Bot, index: number, t: number)
 end
 
 local function start_due_checks(t: number)
+	if LOOK_ONLY then
+		return
+	end
 	for _, handle in order do
 		local bot = bots[handle]
 		if bot then
@@ -409,48 +556,95 @@ local function accept_wake(raw: any, t: number): string?
 	return nil
 end
 
--- Wake files that did not read as JSON, and when each was first seen that way.
-local unread: { [string]: number } = {}
+-- Files that did not read as JSON, and when each was first seen that way, by folder.
+local unread: { [string]: { [string]: number } } = {}
 
--- Takes every file in `wake/` once: a wake is queued, anything else is reported; both are deleted. A file
--- that does not read as JSON yet may be half written: it is looked at again, and is only called broken
--- when it still does not read after WAKE_SETTLE_S.
-local function read_wakes(t: number)
-	local ok, names = pcall(tern.fs.list, WAKE_DIR)
+-- The JSON files of a folder other programs write into, each decoded; a file that does not read yet is left
+-- for WAKE_SETTLE_S in case its writer is still at it, then given as nil. Names under a dot are temporary.
+local function incoming(dir: string, t: number): { { name: string, file: string, raw: any, read: boolean } }
+	local out = {}
+	local ok, names = pcall(tern.fs.list, dir)
 	if not ok then
-		return
+		return out
 	end
-	local done: { string } = {}
+	local before = unread[dir] or {}
 	local waiting: { [string]: number } = {}
 	for _, name in names do
 		if string.sub(name, -5) == ".json" and string.sub(name, 1, 1) ~= "." then
-			local file = join(WAKE_DIR, name)
+			local file = join(dir, name)
 			local read, text = pcall(tern.fs.read, file, WAKE_BYTES)
 			local decoded, raw = false, nil
 			if read then
 				decoded, raw = pcall(tern.json.decode, text)
 			end
-			local problem: string? = nil
 			if decoded and type(raw) == "table" then
-				problem = accept_wake(raw, t)
-			elseif t - (unread[name] or t) < WAKE_SETTLE_S then
-				waiting[name] = unread[name] or t
-				continue
+				table.insert(out, { name = name, file = file, raw = raw, read = true })
+			elseif t - (before[name] or t) < WAKE_SETTLE_S then
+				waiting[name] = before[name] or t
 			else
-				problem = if not read then "could not be read" else "is not a JSON object"
+				table.insert(out, { name = name, file = file, raw = nil, read = read })
 			end
-			if problem then
-				Crew.problem(state, `Wake file {name} {problem}; it was removed.`, t)
-			end
-			table.insert(done, file)
 		end
 	end
-	unread = waiting
+	unread[dir] = waiting
+	return out
+end
+
+-- Takes every file in `wake/` once: a wake is queued, anything else is reported; both are deleted. A file
+-- that does not read as JSON yet may be half written: it is looked at again, and is only called broken
+-- when it still does not read after WAKE_SETTLE_S.
+local function read_wakes(t: number)
+	local done: { string } = {}
+	for _, item in incoming(WAKE_DIR, t) do
+		local problem: string?
+		if item.raw then
+			problem = accept_wake(item.raw, t)
+		else
+			problem = if not item.read then "could not be read" else "is not a JSON object"
+		end
+		if problem then
+			Crew.problem(state, `Wake file {item.name} {problem}; it was removed.`, t)
+		end
+		table.insert(done, item.file)
+	end
 	if #done > 0 then
 		-- The state first: a wake whose file is gone must not be gone with it.
 		persist()
 		for _, file in done do
 			pcall(tern.fs.remove, file)
+		end
+	end
+end
+
+-- A delivery reached its bot's agent (or could not): the conversation gets a line for what a routine or
+-- another agent started, the activity one for every wake.
+local function delivered(handle: string, out: Crew.Delivery, outcome: Crew.Outcome, t: number)
+	if outcome.result ~= "asked" and outcome.result ~= "started" then
+		if outcome.result == "failed" then
+			act_add(handle, "failure", "Its agent could not be started", outcome.error, t)
+		end
+		return
+	end
+	local started = if outcome.result == "started" then " Its agent was started for it." else ""
+	for _, wake in out.wakes do
+		if wake.trigger == "check" or wake.trigger == "schedule" then
+			local words = routine_words(handle, wake.routine) or "A routine started."
+			chat_add(handle, { at = t, kind = "wake", trigger = wake.trigger, text = words })
+			act_add(handle, "wake", "A routine started it." .. started, words, t)
+		elseif wake.trigger == "message" then
+			local from = string.match(wake.text, "^%[Message from ([^%]]+)%]")
+			local said = string.gsub(wake.text, "^%[[^%]]*%]%s*", "")
+			chat_add(handle, {
+				at = t,
+				kind = "wake",
+				trigger = "message",
+				from = from,
+				text = `{from or "Another program"} wrote: {Text.clip(said, 240)}`,
+			})
+			act_add(handle, "wake", `A message from {from or "another program"}.{started}`, Text.clip(said, 240), t)
+		else
+			local said = string.gsub(wake.text, "^%[[^%]]*%]%s*", "")
+			act_add(handle, "wake", "You wrote to it." .. started, Text.clip(said, 240), t)
 		end
 	end
 end
@@ -467,10 +661,12 @@ local function read_outcomes(t: number)
 		if id then
 			local file = join(TAKEN_DIR, name)
 			local raw = read_json(file, WAKE_BYTES)
-			local _, out = Crew.delivery(state, id)
+			local _, out, handle = Crew.delivery(state, id)
 			local keep = false
 			if type(raw) == "table" and raw.id == id and type(raw.result) == "string" then
-				Crew.outcome(state, raw, t)
+				if Crew.outcome(state, raw, t) and out and handle then
+					delivered(handle, out, raw, t)
+				end
 			elseif out and t - out.at <= Crew.LEASE_S then
 				-- Still being written: look again.
 				keep = true
@@ -487,12 +683,276 @@ local function read_outcomes(t: number)
 end
 
 ---------------------------------------------------------------------------
+-- Changing a definition
+
+-- Applies `change` to the bot's decoded definition and writes it back. `change` returns why it cannot; so
+-- does a result that would not validate. Nothing is written then.
+local function edit_def(handle: string, change: (raw: { [string]: any }) -> string?): string?
+	local file = join(BOTS_DIR, handle, "bot.json")
+	local raw = read_json(file, DEFINITION_BYTES)
+	if type(raw) ~= "table" then
+		return "bot.json is not valid JSON; fix it in the editor first."
+	end
+	if Def.is_v1(raw) then
+		raw = Def.upgrade(raw)
+	end
+	local why = change(raw)
+	if why then
+		return why
+	end
+	local _, problem = Def.validate(raw, handle, spec_problem)
+	if problem then
+		return problem
+	end
+	local ok, err = pcall(tern.fs.write :: any, file, Def.encode(raw))
+	if not ok then
+		return first_line(err)
+	end
+	Crew.release(state, handle)
+	scan(now())
+	return nil
+end
+
+-- Sets `enabled` or `paused` in the bot's definition file.
+local function set_field(handle: string, key: string, value: any): string?
+	return edit_def(handle, function(raw): string?
+		raw[key] = value
+		return nil
+	end)
+end
+
+local function routine_of(handle: string, id: string): Def.Routine?
+	local bot = parsed[handle]
+	if bot then
+		for _, routine in bot.routines do
+			if routine.id == id then
+				return routine
+			end
+		end
+	end
+	return nil
+end
+
+-- Says in the conversation and the activity what became of a routine.
+local function routine_said(handle: string, op: string, words: string, by: string)
+	chat_add(handle, { at = now(), kind = "routine", op = op, by = by, text = words })
+	local who = if by == "bot" then "It" else "You"
+	act_add(handle, "routine", `{who} {if op == "added" then "made" else op} a routine`, words)
+end
+
+-- Adds a routine (a decoded one, with an id no other has) or replaces the one with its id.
+local function routine_put(handle: string, item: { [string]: any }, by: string): string?
+	local op = "added"
+	local why = edit_def(handle, function(raw): string?
+		local listed: { any } = if type(raw.routines) == "table" then raw.routines else {}
+		raw.routines = listed
+		for i, existing in listed do
+			if type(existing) == "table" and existing.id == item.id then
+				listed[i], op = item, "changed"
+				return nil
+			end
+		end
+		table.insert(listed, item)
+		return nil
+	end)
+	if not why then
+		routine_said(handle, op, routine_words(handle, item.id) or "", by)
+	end
+	return why
+end
+
+local function routine_pause(handle: string, id: string, paused: boolean, by: string): string?
+	local routine = routine_of(handle, id)
+	if not routine then
+		return `It has no routine {id}.`
+	end
+	local why = edit_def(handle, function(raw): string?
+		for _, existing in if type(raw.routines) == "table" then raw.routines else {} do
+			if type(existing) == "table" and existing.id == id then
+				existing.paused = if paused then true else nil
+			end
+		end
+		return nil
+	end)
+	if not why then
+		routine_said(handle, if paused then "paused" else "resumed", Routine.sentence(routine), by)
+	end
+	return why
+end
+
+local function routine_remove(handle: string, id: string, by: string): string?
+	local routine = routine_of(handle, id)
+	if not routine then
+		return `It has no routine {id}.`
+	end
+	local why = edit_def(handle, function(raw): string?
+		local kept: { any } = {}
+		for _, existing in if type(raw.routines) == "table" then raw.routines else {} do
+			if type(existing) ~= "table" or existing.id ~= id then
+				table.insert(kept, existing)
+			end
+		end
+		raw.routines = kept
+		return nil
+	end)
+	if not why then
+		routine_said(handle, "stopped", Routine.sentence(routine), by)
+	end
+	return why
+end
+
+---------------------------------------------------------------------------
+-- What the bots' tools left
+
+-- A bot said something through one of its tools (`told/<id>.json`).
+local function accept_told(raw: any, t: number)
+	local handle, kind = raw.handle, raw.kind
+	if raw.v ~= 1 or type(handle) ~= "string" or not chats[handle] or type(kind) ~= "string" then
+		return
+	end
+	local text = if type(raw.text) == "string" then Text.cut(trim(raw.text), SAID_CHARS) else ""
+	local at = if type(raw.at) == "number" then math.min(raw.at, t) else t
+	if kind == "tell" and text ~= "" then
+		chat_add(handle, { at = at, kind = "bot", via = "tell", text = text })
+		act_add(handle, "told", Text.clip(text, 300), nil, at)
+		Crew.told(state, handle)
+	elseif kind == "ask" and text ~= "" and type(raw.id) == "string" and string.match(raw.id, "^[a-z0-9]+$") then
+		local choices: { string } = {}
+		for _, choice in if type(raw.choices) == "table" then raw.choices else {} do
+			if type(choice) == "string" and not blank(choice) and #choices < 9 then
+				table.insert(choices, Text.clip(choice, 120))
+			end
+		end
+		chat_add(handle, { at = at, kind = "ask", id = raw.id, text = text, choices = if #choices > 0 then choices else nil })
+		act_add(handle, "ask", Text.clip(text, 300), nil, at)
+		Crew.told(state, handle)
+	elseif kind == "lesson" and text ~= "" then
+		act_add(handle, "lesson", "It wrote down a lesson", Text.clip(text, 300), at)
+	elseif kind == "recipe" and type(raw.name) == "string" then
+		act_add(handle, "recipe", `It saved the recipe {raw.name}`, Text.clip(text, 300), at)
+	elseif kind == "used" and type(raw.name) == "string" then
+		local worked = if raw.worked == true then "it worked" else "it did not work"
+		act_add(handle, "recipe", `It followed the recipe {raw.name}`, worked, at)
+	end
+end
+
+local function read_told(t: number)
+	for _, item in incoming(TOLD_DIR, t) do
+		if item.raw then
+			accept_told(item.raw, t)
+		end
+		pcall(tern.fs.remove, item.file)
+	end
+end
+
+-- A routine as a tool describes it: `{what, at | when: {command, every_minutes, quiet?}, does?, until?}`.
+local function routine_from_tool(given: any, id: string, paused: boolean): ({ [string]: any }?, string?)
+	if type(given) ~= "table" then
+		return nil, "routine must be an object."
+	end
+	local item: { [string]: any } = {
+		id = id,
+		what = if type(given.what) == "string" then trim(given.what) else "",
+		at = given.at,
+		when = given.when,
+		does = given.does,
+		["until"] = if blank(given["until"]) then nil else given["until"],
+		paused = if paused then true else nil,
+	}
+	local routine, why = Def.routine(item, "routine", spec_problem)
+	if not routine then
+		return nil, why
+	elseif routine.at and blank(routine.what) then
+		return nil, 'routine.what is empty: say what to do at that time.'
+	end
+	return Def.routine_json(routine), nil
+end
+
+-- What a tool asked this half to do with a bot's routines (`requests/<id>.json`).
+local function answer_request(raw: any): { [string]: any }
+	local handle, op = raw.handle, raw.op
+	if raw.v ~= 1 or type(handle) ~= "string" or sources[handle] == nil then
+		return { ok = false, error = "There is no such bot." }
+	elseif not parsed[handle] then
+		return { ok = false, error = "Its definition has a problem: " .. (problems[handle] or "") }
+	end
+	local bot = parsed[handle]
+	local id = if type(raw.routine_id) == "string" then raw.routine_id else ""
+	local why: string? = nil
+	if op == "add" then
+		local listed: { any } = {}
+		for _, routine in bot.routines do
+			table.insert(listed, { id = routine.id })
+		end
+		id = Def.fresh_id(listed)
+		local item, problem = routine_from_tool(raw.routine, id, false)
+		why = problem or routine_put(handle, item :: any, "bot")
+	elseif op == "change" then
+		local existing = routine_of(handle, id)
+		if not existing then
+			why = `You have no routine {id}.`
+		else
+			-- What the tool leaves out stays as it is.
+			local merged = Def.routine_json(existing)
+			for key, value in if type(raw.routine) == "table" then raw.routine else {} do
+				merged[key] = value
+			end
+			if type(raw.routine) == "table" and raw.routine.at ~= nil then
+				merged.when = nil
+			elseif type(raw.routine) == "table" and raw.routine.when ~= nil then
+				merged.at = nil
+			end
+			local item, problem = routine_from_tool(merged, id, existing.paused)
+			why = problem or routine_put(handle, item :: any, "bot")
+		end
+	elseif op == "pause" or op == "resume" then
+		why = routine_pause(handle, id, op == "pause", "bot")
+	elseif op == "stop" then
+		why = routine_remove(handle, id, "bot")
+	else
+		why = "op is add, change, pause, resume or stop."
+	end
+	if why then
+		return { ok = false, error = why }
+	end
+	local words = if op == "stop" then "Stopped." else (routine_words(handle, id) or "")
+	return { ok = true, id = id, text = words }
+end
+
+-- Answers that wait to be fetched, and since when.
+local answered: { [string]: number } = {}
+
+local function read_requests(t: number)
+	for _, item in incoming(REQUESTS_DIR, t) do
+		local id = string.match(item.name, "^([%w%-]+)%.json$")
+		if item.raw and id then
+			local answer = answer_request(item.raw)
+			answer.v, answer.request = 1, id
+			pcall(function()
+				tern.fs.mkdir(ANSWERS_DIR)
+				tern.fs.write(join(ANSWERS_DIR, item.name), tern.json.encode(answer))
+			end)
+			answered[item.name] = t
+		end
+		pcall(tern.fs.remove, item.file)
+	end
+	for name, at in answered do
+		if t - at > ANSWER_KEPT_S then
+			pcall(tern.fs.remove, join(ANSWERS_DIR, name))
+			answered[name] = nil
+		end
+	end
+end
+
+---------------------------------------------------------------------------
 -- The timer
 
 local function tick()
 	local t = now()
 	scan(t)
 	read_wakes(t)
+	read_told(t)
+	read_requests(t)
 	read_outcomes(t)
 	Crew.expire(state, t)
 	for _, handle in order do
@@ -536,30 +996,83 @@ local function prepare(job: Crew.Job)
 	job.start = { cwd = bot.cwd, command = command, prompt = prompt }
 end
 
+-- A bot's turn ended. Its last words go into the conversation when it told the owner nothing in that turn:
+-- that is what makes a conversation work with an agent that never calls `tell`.
+local function turn_ended(ended: Crew.TurnEnd, t: number)
+	local handle = ended.handle
+	local took = Text.span(t - ended.turn.at)
+	if ended.kind == "gone" then
+		act_add(handle, "stopped", `Its agent went away {took} into its turn`, nil, t)
+		return
+	end
+	local words = if ended.last then trim(ended.last) else ""
+	if words ~= "" and not ended.turn.told then
+		chat_add(handle, { at = t, kind = "bot", via = "turn", text = Text.cut(words, SAID_CHARS) })
+	end
+	act_add(handle, "turn", `Its turn ended after {took}`, if words ~= "" then Text.clip(words, 300) else nil, t)
+end
+
+-- The bots a pane shows the conversation of: their agents' steps are worth reading while they work.
+local function watched(): { [string]: boolean }
+	local out: { [string]: boolean } = {}
+	for _, pane in panes do
+		local handle = selected_of(pane)
+		if handle and pane.tab == "chat" then
+			out[handle] = true
+		end
+	end
+	return out
+end
+
 local function poll(data: any, t: number): any
 	read_outcomes(t)
 	local agents: { Crew.AgentSeen } = {}
 	for _, agent in if type(data.agents) == "table" then data.agents else {} do
 		if type(agent) == "table" and type(agent.pane) == "number" and type(agent.state) == "string" then
-			local session = if type(agent.session) == "string" then agent.session else nil
-			table.insert(agents, { pane = agent.pane, state = agent.state, session = session })
+			local tail: { Crew.Step }? = nil
+			if type(agent.tail) == "table" then
+				local steps: { Crew.Step } = {}
+				for _, step in agent.tail do
+					if type(step) == "table" and type(step.title) == "string" and #steps < 8 then
+						local target = if type(step.target) == "string" then Text.clip(step.target, 160) else nil
+						table.insert(steps, { title = Text.clip(step.title, 160), target = target })
+					end
+				end
+				tail = steps
+			end
+			table.insert(agents, {
+				pane = agent.pane,
+				state = agent.state,
+				session = if type(agent.session) == "string" then agent.session else nil,
+				last = if type(agent.last) == "string" then agent.last else nil,
+				model = if type(agent.model) == "string" then agent.model else nil,
+				tail = tail,
+			})
 		end
 	end
 	local window = if type(data.window) == "string" then data.window else ""
-	Crew.observe(state, window, agents, alive_panes(), t)
+	for _, ended in Crew.observe(state, window, agents, alive_panes(), t) do
+		turn_ended(ended, t)
+	end
 	Crew.expire(state, t)
 	-- One at a time: the window asks again as soon as it has answered for this one.
-	local jobs = Crew.take(state, bots, window, t, 1)
+	local jobs: { Crew.Job } = if LOOK_ONLY then {} else Crew.take(state, bots, window, t, 1)
 	for _, job in jobs do
 		prepare(job)
 	end
+	-- The panes the window should say more about next time: every bot's (its last words when its turn
+	-- ends), and with `tail` the ones whose conversation a pane shows.
+	local follow = {}
+	local shown = watched()
+	for _, handle in order do
+		local bs = Crew.of(state, handle)
+		if bs.pane then
+			table.insert(follow, { pane = bs.pane, tail = shown[handle] == true and bs.turn ~= nil })
+		end
+	end
 	-- On disk before the answer leaves: a reload must not hand the same wake out again.
 	commit()
-	return { jobs = tern.json.array(jobs), line = summary(t) }
-end
-
-local function iso(at: number?): string?
-	return if at then os.date("!%Y-%m-%dT%H:%M:%SZ", at) :: string else nil
+	return { jobs = tern.json.array(jobs), line = summary(t), follow = tern.json.array(follow) }
 end
 
 local function listing(t: number): any
@@ -582,17 +1095,25 @@ local function listing(t: number): any
 	return tern.json.array(out)
 end
 
--- The owner (or Carly for him) wakes a bot with a text.
-local function wake(handle: any, text: any, t: number): any
+-- The owner (or Carly for him) writes to a bot: the words go into its conversation and wake it. With `ask`
+-- they answer that question of the bot's.
+local function wake(handle: any, text: any, t: number, ask: Entry?): any
 	if type(handle) ~= "string" or sources[handle] == nil then
 		return { error = `There is no bot @{first_line(handle)}.` }
 	elseif blank(text) then
 		return { error = "Say what the bot should do." }
 	end
+	local words = Text.cut(trim(text), WAKE_CHARS)
+	if ask then
+		chat_add(handle, { at = t, kind = "answer", ask = ask.id, text = words })
+		act_add(handle, "answer", Text.clip(words, 300), Text.clip(ask.text, 200), t)
+	else
+		chat_add(handle, { at = t, kind = "owner", text = words })
+	end
 	Crew.add(state, handle, {
 		key = "owner",
 		trigger = "owner",
-		text = Text.owner_wake(Text.cut(string.match(text, "^%s*(.-)%s*$") or text, WAKE_CHARS)),
+		text = if ask then Text.answer_wake(ask.text, words) else Text.owner_wake(words),
 		at = t,
 		forced = true,
 	})
@@ -608,69 +1129,65 @@ local function wake(handle: any, text: any, t: number): any
 	return { ok = true, waits = waits }
 end
 
--- Sets `enabled` or `paused` in the bot's definition file.
-local function set_field(handle: string, key: string, value: boolean): string?
-	local file = join(BOTS_DIR, handle, "bot.json")
-	local raw = read_json(file, DEFINITION_BYTES)
-	if type(raw) ~= "table" then
-		return "bot.json is not valid JSON; fix it in the editor first."
+-- A handle for `name` that no bot has yet.
+local function free_handle(name: string): string?
+	local base = Def.slug(name)
+	if base == "" then
+		return nil
 	end
-	raw[key] = value
-	local ok, err = pcall(tern.fs.write :: any, file, Def.encode(raw))
-	if not ok then
-		return first_line(err)
+	local handle, n = base, 2
+	while tern.fs.exists(join(BOTS_DIR, handle)) do
+		handle = string.sub(base, 1, 29) .. "-" .. n
+		n += 1
 	end
-	Crew.release(state, handle)
-	scan(now())
-	return nil
+	return handle
 end
 
-local function new_bot(data: any, t: number): any
-	local handle, cwd = data.handle, data.cwd
-	if type(handle) ~= "string" or not Def.is_handle(handle) then
-		return { error = "A handle is lowercase letters, digits and dashes (at most 32)." }
-	elseif blank(cwd) then
-		return { error = "Say which folder the bot works in." }
+-- Makes a bot from what the form (or the palette command) gave. Returns its handle, or nil, the field that
+-- is wrong and why.
+local function make_bot(fields: { [string]: any }, t: number): (string?, string?, string?)
+	local name = if blank(fields.name) then "" else trim(fields.name)
+	local handle: string? = if type(fields.handle) == "string" and fields.handle ~= "" then fields.handle else free_handle(name)
+	if name == "" and not handle then
+		return nil, "name", "Give it a name."
+	elseif not handle or not Def.is_handle(handle) then
+		return nil, "name", "A name needs a letter or a digit: its handle is made from it (lowercase letters, digits and dashes, at most 32)."
+	elseif blank(fields.job) then
+		return nil, "job", "Say what it looks after and what it should do about it."
+	elseif blank(fields.cwd) then
+		return nil, "cwd", "Say which folder it works in."
+	elseif not tern.fs.exists(expand(trim(fields.cwd))) then
+		return nil, "cwd", "That folder does not exist."
 	end
 	local folder = join(BOTS_DIR, handle)
 	if tern.fs.exists(folder) then
-		return { error = `@{handle} exists already.` }
+		return nil, "name", `@{handle} exists already.`
 	end
-	local file = join(folder, "bot.json")
-	local name = if blank(data.name) then handle else data.name
+	local raw = Def.template({
+		handle = handle,
+		name = if name == "" then handle else name,
+		role = if blank(fields.role) then "" else trim(fields.role),
+		job = trim(fields.job),
+		cwd = trim(fields.cwd),
+		command = if blank(fields.command) then nil else trim(fields.command),
+		routine = fields.routine,
+	})
+	local _, problem = Def.validate(raw, handle, spec_problem)
+	if problem then
+		return nil, if string.find(problem, "routines", 1, true) then "check" else "name", problem
+	end
 	local ok, err = pcall(function()
 		tern.fs.mkdir(folder)
-		tern.fs.write(file, Def.encode(Def.template(handle, name, cwd)))
+		tern.fs.write(join(folder, "bot.json"), Def.encode(raw))
 	end)
 	if not ok then
-		return { error = first_line(err) }
+		return nil, "name", first_line(err)
 	end
 	scan(t)
+	act_add(handle, "setup", "You made this bot", if fields.start then `from “{fields.start}”` else nil, t)
 	commit()
-	return { path = file }
+	return handle, nil, nil
 end
-
-tern.on("message", function(ev: HostMessage, _cx: EffectCx): any
-	local data = ev.data
-	if type(data) ~= "table" then
-		return { error = "not a request" }
-	end
-	local t = now()
-	if data.op == "poll" then
-		return poll(data, t)
-	elseif data.op == "bots" then
-		return { bots = listing(t) }
-	elseif data.op == "wake" then
-		return wake(data.handle, data.text, t)
-	elseif data.op == "new" then
-		return new_bot(data, t)
-	elseif data.op == "pause_all" then
-		state.paused = data.value == true
-		commit()
-		return { ok = true }
-	end
-	return { error = "unknown request" }
-end)
 
 -- A check that outlived the VM that started it (a reload) answers here.
 tern.on("process_exit", function(ev: ProcessExitEvent)
@@ -681,206 +1198,62 @@ tern.on("process_exit", function(ev: ProcessExitEvent)
 end)
 
 ---------------------------------------------------------------------------
--- The block
+-- What the pane does
 
-local COLS: { Col } = {
-	{ id = "bot", head = "Bot", grow = 2, priority = 5 },
-	{ id = "state", head = "State", priority = 5 },
-	{ id = "next", head = "Next", priority = 3 },
-	{ id = "quiet", head = "Last quiet", priority = 1 },
-	{ id = "wake", head = "Last wake", grow = 1, priority = 2 },
-	{ id = "lessons", head = "Lessons", align = "end", priority = 0 },
-}
+local CHAT_ID = "main.body.detail.chat"
+local TABS_ID = "main.body.detail.tabs"
+local ROUTINES_ID = "main.body.detail.routines.list.table"
+local SKILLS_ID = "main.body.detail.skills.table"
+local SETUP_PREFIX = "main.body.detail.setup.fields."
 
-local KEYS: { [string]: string } = {
-	w = "wake",
-	p = "toggle-pause",
-	o = "toggle-power",
-	c = "run-checks",
-	e = "open-definition",
-	f = "open-folder",
-	g = "go-to-pane",
-	enter = "go-to-pane",
-}
+-- The MCP servers of the agent a bot runs, by name: omp's and Claude Code's own configuration name them.
+local tools_seen: { [string]: { at: number, names: { string } } } = {}
 
-local function selected_of(pane: Pane): string?
-	if pane.selected and sources[pane.selected] then
-		return pane.selected
+local function tools_of(bot: Bot): { string }?
+	local command = bot.command or "omp"
+	local first = string.match(command, '^%s*"([^"]+)"') or string.match(command, "^%s*(%S+)") or ""
+	local program = string.lower(string.match(first, "([^/\\]+)$") or first)
+	program = string.gsub(program, "%.[a-z]+$", "")
+	local file: string
+	if Text.is_omp(command) then
+		file = join(home(), ".omp", "agent", "mcp.json")
+	elseif program == "claude" then
+		file = join(home(), ".claude.json")
+	else
+		return nil
 	end
-	return order[1]
-end
-
-local function muted(text: string): Node
-	return ui.text({ ui.span(text, "muted") })
-end
-
-local function detail(handle: string, t: number): Node
-	local bot, bs = bots[handle], Crew.of(state, handle)
-	local body: { Node } = {}
-	if problems[handle] then
-		table.insert(body, ui.text({ ui.span(problems[handle], "error") }))
+	local seen = tools_seen[file]
+	if seen and now() - seen.at < TOOLS_FRESH_S then
+		return seen.names
 	end
-	local held = Crew.held(state, handle, t)
-	if held then
-		local again = if bs.error then " Wake it or resume it to try again." else ""
-		table.insert(body, ui.text({ ui.span(`Its wakes are held: {held}{again}`, "error") }))
-	end
-	if not bot then
-		return with(ui.card(`@{handle}`, body), { key = "detail" })
-	end
-
-	local facts: { { Spans } } = {
-		{ "Job", bot.job },
-		{ "Folder", bot.cwd },
-		{ "Hours", if bot.hours == "office" then "weekdays 09:00 to 18:00" else "always" },
-		{ "Agent", (bot.command or "omp") .. (if bot.model then ` ({bot.model})` else "") },
-	}
-	if #bs.pending > 0 then
-		table.insert(facts, { "Waiting", `{#bs.pending} wake(s), the oldest for {Text.span(t - bs.pending[1].at)}` })
-	end
-	table.insert(body, ui.kv(facts))
-
-	local checks: { Node } = {}
-	for i, check in bot.checks do
-		local cs = bs.checks[i]
-		local words = { `every {check.every_minutes} min` }
-		if cs then
-			table.insert(words, "next " .. Text.until_(cs.next, t))
-			if cs.quietAt then
-				table.insert(words, "quiet " .. Text.ago(cs.quietAt, t))
+	local names: { string } = {}
+	local raw = read_json(file, 32 * 1024 * 1024)
+	if type(raw) == "table" and type(raw.mcpServers) == "table" then
+		for name, server in raw.mcpServers do
+			if type(name) == "string" and not (type(server) == "table" and (server.enabled == false or server.disabled == true)) then
+				table.insert(names, name)
 			end
 		end
-		table.insert(
-			checks,
-			with(
-				ui.text({ ui.span(check.command, "code"), ui.span("  " .. table.concat(words, " · "), "muted") }),
-				{ key = `c{i}` }
-			)
-		)
-		if cs and cs.at and cs.output and cs.output ~= "" then
-			local tone = if cs.failure then "error" else "muted"
-			local said = `{Text.ago(cs.at, t)}: {Text.clip(cs.output, 400)}`
-			table.insert(checks, with(ui.text({ ui.span(said, tone) }), { key = `o{i}` }))
-		end
 	end
-	if #checks > 0 then
-		table.insert(body, with(ui.section("Checks", checks), { key = "checks" }))
-	end
-
-	local schedules: { Node } = {}
-	for i, schedule in bot.schedules do
-		local ss = bs.schedules[i]
-		local spec = Cron.parse(schedule.spec)
-		local words = { if spec then spec.description else schedule.spec }
-		if ss and ss.next then
-			table.insert(words, "next " .. Text.until_(ss.next, t))
-		end
-		if schedule.prompt then
-			table.insert(words, Text.clip(schedule.prompt, 120))
-		end
-		table.insert(schedules, with(muted(table.concat(words, " · ")), { key = `s{i}` }))
-	end
-	if #schedules > 0 then
-		table.insert(body, with(ui.section("Schedules", schedules), { key = "schedules" }))
-	end
-
-	local known: Notes = notes[handle] or { lessons = {}, recipes = {} }
-	local lessons: { Node } = {}
-	for i = #known.lessons, math.max(1, #known.lessons - LESSONS_SHOWN + 1), -1 do
-		local lesson = known.lessons[i]
-		local remove = ui.button("Remove", { size = "sm", variant = "quiet", actions = { click = "forget=" .. lesson.id } })
-		table.insert(lessons, with(ui.row({ ui.text(lesson.text), remove }), { key = "l" .. lesson.id }))
-	end
-	if #known.lessons > LESSONS_SHOWN then
-		table.insert(lessons, ui.overflow(#known.lessons - LESSONS_SHOWN))
-	end
-	if #lessons > 0 then
-		table.insert(body, with(ui.section(`Lessons ({#known.lessons})`, lessons), { key = "lessons" }))
-	end
-
-	local recipes: { Node } = {}
-	for _, recipe in known.recipes do
-		local counts = `  used {recipe.uses} times, worked {recipe.successes}`
-		table.insert(
-			recipes,
-			with(
-				ui.text({ ui.span(recipe.name, "strong"), ui.span(" " .. recipe.description), ui.span(counts, "muted") }),
-				{ key = "r" .. recipe.name }
-			)
-		)
-	end
-	if #recipes > 0 then
-		table.insert(body, with(ui.section(`Recipes ({#recipes})`, recipes), { key = "recipes" }))
-	end
-	return with(ui.card(`{bot.name} @{handle}`, body), { key = "detail" })
+	table.sort(names)
+	tools_seen[file] = { at = now(), names = names }
+	return names
 end
 
-local function view(pane: Pane): BlockView
-	local t = now()
-	local rows: { TableRow } = {}
-	for _, handle in order do
-		local bot, bs = bots[handle], Crew.of(state, handle)
-		local label, tone = Crew.status(state, handle, bot, t, clock)
-		local menu = { "open-definition" }
-		if bot then
-			menu = {
-				"wake",
-				if bot.paused then "resume" else "pause",
-				if bot.enabled then "turn-off" else "turn-on",
-				"run-checks",
-				"open-definition",
-				"open-folder",
-				"go-to-pane",
-			}
-		end
-		local woke = ""
-		if bs.wake then
-			woke = `{Text.ago(bs.wake.at, t)} ({Text.TITLES[bs.wake.trigger] or bs.wake.trigger})`
-		end
-		local known = notes[handle]
-		table.insert(rows, {
-			id = handle,
-			cells = {
-				{ ui.span(if bot then bot.name else handle, "strong"), ui.span(` @{handle}`, "muted") },
-				{ badge = { text = label, tone = tone, title = problems[handle] or Crew.held(state, handle, t) } },
-				if bot and (bot.enabled or bs.checking) then Text.until_(Crew.next_at(bs), t) else "",
-				Text.ago(bs.quietAt, t),
-				woke,
-				if known then tostring(#known.lessons) else "",
-			},
-			menu = menu,
-		})
+local function new_id(): string
+	return string.format("%04x%04x", math.random(0, 0xFFFF), math.random(0, 0xFFFF))
+end
+
+local function add_lesson(handle: string, text: string): string?
+	local lessons: { any } = lessons_of(handle)
+	table.insert(lessons, { id = new_id(), text = text, at = iso(now()) })
+	local file = join(BOTS_DIR, handle, "lessons.json")
+	local ok, err = pcall(tern.fs.write :: any, file, tern.json.encode({ v = 1, lessons = tern.json.array(lessons) }, true))
+	if not ok then
+		return first_line(err)
 	end
-	local selected = selected_of(pane)
-	local main: { Node } = {
-		with(
-			ui.table(COLS, rows, {
-				selectable = true,
-				selected = selected,
-				empty = { ui.span("No bots yet. Run “Bots: new bot” from the palette.", "muted") },
-			}),
-			{ key = "bots" }
-		),
-	}
-	if state.paused then
-		table.insert(main, 1, with(ui.badge("Everything is paused", "warning"), { key = "paused" }))
-	end
-	if selected then
-		table.insert(main, detail(selected, t))
-	end
-	if #state.problems > 0 then
-		local lines: { Node } = {}
-		for i, problem in state.problems do
-			lines[i] = muted(`{Text.ago(problem.at, t)}: {problem.text}`)
-		end
-		table.insert(main, with(ui.section("Wake files that were no wakes", lines), { key = "problems" }))
-	end
-	return {
-		main = with(ui.col(main), { role = "bots.crew" }),
-		dock = ui.col({
-			muted("w wake · p pause or resume · o on or off · c run checks · e definition · f folder · g pane"),
-		}),
-	}
+	act_add(handle, "lesson", "You taught it a lesson", Text.clip(text, 300))
+	return nil
 end
 
 local function forget(handle: string, id: string)
@@ -894,9 +1267,316 @@ local function forget(handle: string, id: string)
 	pcall(tern.fs.write, file, tern.json.encode({ v = 1, lessons = tern.json.array(kept) }, true))
 end
 
-local function act(name: string, handle: string, cx: BlockCx)
+-- The forms.
+
+local function start_options(): { Form.Option }
+	local options: { Form.Option } = {}
+	for i, start in Def.STARTS do
+		options[i] = { id = start.id, label = start.label, about = start.about }
+	end
+	return options
+end
+
+local function bot_form(start_id: string, cwd: string?): Form.Form
+	local start = Def.start(start_id)
+	return {
+		kind = "bot",
+		title = "New bot",
+		submit = "Make the bot",
+		focus = "name",
+		fields = {
+			Form.choice("start", "Start from", start.id, start_options()),
+			Form.line("name", "Name", start.name, { required = true, hint = "How you and other agents call it; its handle is made from it" }),
+			Form.line("role", "Role", start.role, { hint = "One line: what it is on the team" }),
+			Form.area("job", "Job", start.job, { required = true, hint = "What it looks after and what it should do about it, in your words" }),
+			Form.line("check", "Check command", "", {
+				required = true,
+				mono = true,
+				only = { field = "start", is = "watcher" },
+				placeholder = "gh pr checks 128",
+				hint = "It runs in the bot's folder; printing nothing means nothing new",
+			}),
+			Form.line("every", "Looks every", "15", { only = { field = "start", is = "watcher" }, hint = "Minutes between two looks" }),
+			Form.line("cwd", "Folder", if cwd and cwd ~= "" then cwd else "~", { required = true, mono = true, hint = "Where its agent and its check commands run" }),
+			Form.line("command", "Agent", "", { mono = true, placeholder = "omp", hint = "The command that starts its agent: omp, omp --auto-approve, claude; empty is omp" }),
+		},
+	}
+end
+
+-- A changed starting point brings its own name, role and job, unless the owner wrote his own already.
+local function restart_form(form: Form.Form, before: string)
+	local was, start = Def.start(before), Def.start(Form.value(form, "start"))
+	for _, key in { "name", "role", "job" } do
+		local value = Form.value(form, key)
+		if blank(value) or value == (was :: any)[key] then
+			Form.set(form, key, (start :: any)[key])
+		end
+	end
+end
+
+local function routine_form(handle: string, routine: Def.Routine?): Form.Form
+	local filled = Routine.form(routine)
+	local name = if parsed[handle] then parsed[handle].name else handle
+	return {
+		kind = "routine",
+		title = if routine then `Change a routine of {name}` else `New routine for {name}`,
+		submit = if routine then "Save the routine" else "Make the routine",
+		focus = "what",
+		handle = handle,
+		target = if routine then routine.id else nil,
+		fields = {
+			Form.area("what", "What", filled.what, { hint = "The instruction, in your words" }),
+			Form.choice("starts", "Starts", filled.starts, {
+				{ id = "time", label = "At a time", about = "At a time of day, on some days, or every so often" },
+				{ id = "check", label = "When a check reports", about = "A command looks; when it prints something, the bot is woken with it" },
+			}),
+			Form.line("at", "When", filled.at, { mono = true, only = { field = "starts", is = "time" } }),
+			Form.line("command", "Check command", filled.command, {
+				mono = true,
+				only = { field = "starts", is = "check" },
+				placeholder = "gh pr checks 128",
+				hint = "It runs in the bot's folder; printing nothing means nothing new",
+			}),
+			Form.line("every", "Looks every", filled.every, { only = { field = "starts", is = "check" }, hint = "Minutes between two looks" }),
+			Form.line("quiet", "Nothing new", filled.quiet, {
+				mono = true,
+				only = { field = "starts", is = "check" },
+				placeholder = "^no new (commits|issues)",
+				hint = "Optional: output that matches this regular expression counts as nothing new",
+			}),
+			Form.choice("does", "Does", filled.does, {
+				{ id = "act", label = "Acts", about = "It does the work, within its job" },
+				{ id = "tell", label = "Only tells you", about = "It changes nothing and tells you what it found" },
+			}),
+			Form.choice("ends", "Until", filled.ends, {
+				{ id = "stop", label = "You stop it", about = "It runs until you pause or remove it" },
+				{ id = "outcome", label = "An outcome is reached", about = "The bot stops the routine itself once the outcome is reached" },
+			}),
+			Form.line("outcome", "Outcome", filled.outcome, { only = { field = "ends", is = "outcome" }, placeholder = "the pull request is merged" }),
+		},
+	}
+end
+
+local function lesson_form(handle: string): Form.Form
+	local name = if parsed[handle] then parsed[handle].name else handle
+	return {
+		kind = "lesson",
+		title = `Teach {name} a lesson`,
+		submit = "Add the lesson",
+		focus = "text",
+		handle = handle,
+		fields = {
+			Form.area("text", "Lesson", "", { required = true, hint = "A rule for next time, in one or two sentences: “Never restart the broker, call me.”" }),
+		},
+	}
+end
+
+-- What a form says under a field while the owner types: when the time he wrote comes next.
+local function hint_form(form: Form.Form)
+	local at = Form.field(form, "at")
+	if form.kind ~= "routine" or not at then
+		return
+	end
+	local spec, why = Cron.parse(trim(Form.value(form, "at")))
+	local upcoming = spec and Cron.next_fire(spec, now(), clock)
+	if spec and upcoming then
+		at.hint = `{spec.description}: next {Text.until_(upcoming, now())}. Also: every 15 minutes, daily 09:00, mon,wed,fri 18:30, or a cron line`
+	else
+		at.hint = why or "It never comes."
+	end
+end
+
+-- Sends a form. True when it is done; else its `error` says what is wrong.
+local function submit_form(pane: Pane, form: Form.Form): boolean
+	local function wrong(field: string, text: string): boolean
+		form.error, form.focus = { field = field, text = text }, field
+		return false
+	end
+	if form.kind == "bot" then
+		local start = Def.start(Form.value(form, "start"))
+		local routine: { [string]: any }? = nil
+		if start.routine then
+			local brought: { [string]: any } = table.clone(start.routine)
+			routine = brought
+			if start.id == "watcher" then
+				local command = trim(Form.value(form, "check"))
+				local every = tonumber(trim(Form.value(form, "every")))
+				if command == "" then
+					return wrong("check", "Say which command looks.")
+				elseif not every or every < 1 or every > Def.MAX_EVERY_MINUTES or every % 1 ~= 0 then
+					return wrong("every", `A whole number of minutes, from 1 to {Def.MAX_EVERY_MINUTES}.`)
+				end
+				brought.when = { command = command, every_minutes = every }
+			end
+		end
+		local handle, field, why = make_bot({
+			name = Form.value(form, "name"),
+			role = Form.value(form, "role"),
+			job = Form.value(form, "job"),
+			cwd = Form.value(form, "cwd"),
+			command = Form.value(form, "command"),
+			routine = routine,
+			start = start.label,
+		}, now())
+		if not handle then
+			return wrong(field or "name", why or "The bot was not made.")
+		end
+		pane.selected, pane.tab = handle, "chat"
+		return true
+	end
+	local handle = form.handle or ""
+	if form.kind == "lesson" then
+		local text = trim(Form.value(form, "text"))
+		if text == "" then
+			return wrong("text", "Write the rule down first.")
+		end
+		local why = add_lesson(handle, text)
+		if why then
+			return wrong("text", why)
+		end
+		read_notes()
+		return true
+	end
+	local existing = if form.target then routine_of(handle, form.target) else nil
+	local id: string = form.target or ""
+	if id == "" then
+		local listed: { any } = {}
+		if parsed[handle] then
+			for _, routine in parsed[handle].routines do
+				table.insert(listed, { id = routine.id })
+			end
+		end
+		id = Def.fresh_id(listed)
+	end
+	local item, field, why = Routine.from_form({
+		what = Form.value(form, "what"),
+		starts = Form.value(form, "starts"),
+		at = Form.value(form, "at"),
+		command = Form.value(form, "command"),
+		every = Form.value(form, "every"),
+		quiet = Form.value(form, "quiet"),
+		does = Form.value(form, "does"),
+		ends = Form.value(form, "ends"),
+		outcome = Form.value(form, "outcome"),
+	}, id, existing ~= nil and existing.paused, spec_problem)
+	if not item then
+		return wrong(field or "what", why or "The routine was not made.")
+	end
+	local problem = routine_put(handle, item, "owner")
+	if problem then
+		return wrong("what", problem)
+	end
+	pane.picked.routines = id
+	return true
+end
+
+-- Setup: one field at a time is changed in its place.
+
+local function setup_start(pane: Pane, handle: string, field: string)
+	local bot = bots[handle]
+	if bot and table.find(Page.SETUP_FIELDS, field) then
+		local multi = field == "job" or field == "instructions"
+		pane.setup = { field = field, edit = Edit.new(Page.setup_value(bot, field), multi) }
+	end
+end
+
+-- Writes the field being changed. False when it cannot be: `setup.error` says why.
+local function setup_save(pane: Pane, handle: string): boolean
+	local editing = pane.setup
+	local bot = bots[handle]
+	if not editing or not bot then
+		pane.setup = nil
+		return true
+	end
+	local field, value = editing.field, trim(editing.edit.text)
+	if value == Page.setup_value(bot, field) then
+		pane.setup = nil
+		return true
+	end
+	local why: string? = nil
+	if field == "job" and value == "" then
+		why = "Say what it looks after and what it should do about it."
+	elseif field == "cwd" and (value == "" or not tern.fs.exists(expand(value))) then
+		why = "That folder does not exist."
+	else
+		local stored: any = value
+		if value == "" and (field == "model" or field == "command") then
+			stored = nil
+		end
+		why = set_field(handle, field, stored)
+	end
+	if why then
+		editing.error = why
+		return false
+	end
+	act_add(handle, "setup", `You changed its {field}`, if field == "job" or field == "instructions" then nil else value)
+	pane.setup = nil
+	return true
+end
+
+-- The owner's words for a bot: the answer to its oldest open question, or a message.
+local function say(pane: Pane, handle: string, text: string, cx: BlockCx)
+	local open = Log.open_asks(chats[handle] or {})
+	local answer = wake(handle, text, now(), open[1])
+	if answer.error then
+		cx:toast("error", `@{handle} did not get it`, answer.error)
+	elseif answer.waits then
+		cx:toast("info", `@{handle} will get it later`, answer.waits)
+	end
+	pane.to_end = true
+end
+
+local function send_draft(pane: Pane, handle: string, cx: BlockCx)
+	local draft = pane.drafts[handle]
+	if not draft or Edit.blank(draft) or not bots[handle] then
+		return
+	end
+	local text = draft.text
+	Edit.set(draft, "")
+	say(pane, handle, text, cx)
+end
+
+local function open_recipe(pane: Pane, handle: string)
+	local recipes = Page.recipes(notes[handle])
+	local ids: { string } = {}
+	for i, recipe in recipes do
+		ids[i] = recipe.name
+	end
+	local picked = pane.picked.skills
+	local name = if picked and table.find(ids, picked) then picked else ids[1]
+	if not name then
+		return
+	end
+	local ok, text = pcall(tern.fs.read, join(BOTS_DIR, handle, "skills", name .. ".md"), DEFINITION_BYTES)
+	if ok then
+		-- The front matter is the file's, not the reader's.
+		local body = string.gsub(text, "^%-%-%-\r?\n.-\n%-%-%-\r?\n", "")
+		pane.recipe = { name = name, text = trim(body) }
+	end
+end
+
+local function picked_routine(pane: Pane, handle: string): string?
+	local bot = bots[handle]
+	if not bot then
+		return nil
+	end
+	local ids = Page.routine_ids(bot)
+	local picked = pane.picked.routines
+	return if picked and table.find(ids, picked) then picked else ids[1]
+end
+
+local function act(name: string, handle: string, pane: Pane, cx: BlockCx)
 	if name == "open-definition" then
 		cx:open(join(BOTS_DIR, handle, "bot.json"))
+		return
+	elseif name == "delete" then
+		pane.confirm = {
+			action = "delete",
+			handle = handle,
+			head = `Delete {if parsed[handle] then parsed[handle].name else handle}?`,
+			text = "Its folder goes with it: its definition, conversation, lessons and recipes. An agent pane it has open stays.",
+			label = "Delete",
+		}
 		return
 	end
 	local bot = parsed[handle]
@@ -907,14 +1587,19 @@ local function act(name: string, handle: string, cx: BlockCx)
 	local bs = Crew.of(state, handle)
 	local failed: string? = nil
 	if name == "wake" then
-		cx:open("tern-bots:wake/" .. handle)
-	elseif name == "pause" or name == "resume" or name == "toggle-pause" then
-		failed = set_field(handle, "paused", if name == "toggle-pause" then not bot.paused else name == "pause")
-	elseif name == "turn-on" or name == "turn-off" or name == "toggle-power" then
-		failed = set_field(handle, "enabled", if name == "toggle-power" then not bot.enabled else name == "turn-on")
-	elseif name == "run-checks" then
+		say(pane, handle, Text.WAKE_NOW, cx)
+	elseif name == "stop" then
+		if bs.pane then
+			cx:open(string.format("tern-bots:stop/%d", bs.pane))
+			act_add(handle, "stopped", "You stopped its turn")
+		end
+	elseif name == "toggle-pause" then
+		failed = set_field(handle, "paused", not bot.paused)
+	elseif name == "toggle-power" then
+		failed = set_field(handle, "enabled", not bot.enabled)
+	elseif name == "run-routines" then
 		if #bot.checks == 0 then
-			cx:toast("info", `@{handle} has no checks`)
+			cx:toast("info", `@{handle} has no check to run`)
 		elseif bots[handle] then
 			Crew.run_now(state, bot, now())
 			start_due_checks(now())
@@ -929,19 +1614,488 @@ local function act(name: string, handle: string, cx: BlockCx)
 		else
 			cx:toast("info", `@{handle} has no pane yet`, "Its agent starts with its next wake.")
 		end
+	elseif name == "retry" then
+		Crew.release(state, handle)
+	elseif name == "routine-new" then
+		local form = routine_form(handle, nil)
+		hint_form(form)
+		pane.form = form
+	elseif string.sub(name, 1, 8) == "routine-" then
+		local id = picked_routine(pane, handle)
+		local routine = if id then routine_of(handle, id) else nil
+		if not id or not routine then
+			return
+		elseif name == "routine-run" then
+			if bots[handle] then
+				Crew.run_routine(state, bot, id, now())
+				start_due_checks(now())
+				cx:toast("info", "The routine starts now", Text.clip(Routine.sentence(routine), 120))
+			else
+				cx:toast("warning", `@{handle} cannot run`, problems[handle])
+			end
+		elseif name == "routine-pause" or name == "routine-resume" then
+			failed = routine_pause(handle, id, not routine.paused, "owner")
+		elseif name == "routine-edit" then
+			local form = routine_form(handle, routine)
+			hint_form(form)
+			pane.form = form
+		elseif name == "routine-remove" then
+			pane.confirm = {
+				action = "routine-remove",
+				handle = handle,
+				target = id,
+				head = "Remove this routine?",
+				text = Text.clip(Routine.sentence(routine), 240),
+				label = "Remove",
+			}
+		end
+	elseif name == "lesson-add" then
+		pane.form = lesson_form(handle)
+	elseif name == "recipe-open" then
+		open_recipe(pane, handle)
 	end
 	if failed then
 		cx:toast("error", `@{handle} was not changed`, failed)
 	end
 end
 
+local function confirmed(pane: Pane, cx: BlockCx)
+	local confirm = pane.confirm
+	pane.confirm = nil
+	if not confirm then
+		return
+	end
+	if confirm.action == "delete" then
+		local ok, err = pcall(tern.fs.remove :: any, join(BOTS_DIR, confirm.handle))
+		if not ok then
+			cx:toast("error", `@{confirm.handle} was not deleted`, first_line(err))
+		end
+		pane.selected = nil
+		scan(now())
+	elseif confirm.action == "routine-remove" and confirm.target then
+		local why = routine_remove(confirm.handle, confirm.target, "owner")
+		if why then
+			cx:toast("error", "The routine was not removed", why)
+		end
+	end
+end
+
+local function set_tab(pane: Pane, tab: string)
+	if pane.tab ~= tab then
+		pane.tab, pane.setup = tab, nil
+		pane.to_end = tab == "chat"
+	end
+end
+
+local function select_bot(pane: Pane, handle: string)
+	if selected_of(pane) ~= handle then
+		pane.setup = nil
+		pane.to_end = true
+	end
+	pane.selected = handle
+end
+
+-- Moves the picked row of the view by `step`.
+local function move_row(pane: Pane, handle: string, step: number)
+	local ids: { string } = {}
+	if pane.tab == "routines" and bots[handle] then
+		ids = Page.routine_ids(bots[handle])
+	elseif pane.tab == "memory" then
+		ids = Page.lesson_ids(notes[handle])
+	elseif pane.tab == "skills" then
+		for i, recipe in Page.recipes(notes[handle]) do
+			ids[i] = recipe.name
+		end
+	end
+	if #ids == 0 then
+		return
+	end
+	local at = table.find(ids, pane.picked[pane.tab] or "") or 1
+	pane.picked[pane.tab] = ids[math.clamp(at + step, 1, #ids)]
+end
+
+local function model_of(pane: Pane, cx: BlockCx): Page.Model
+	return {
+		ui = tern.ui,
+		now = now(),
+		cols = cx.cols,
+		rows = cx.rows,
+		clock = clock,
+		state = state,
+		order = order,
+		bots = bots,
+		problems = problems,
+		names = called,
+		chats = chats,
+		activity = activity,
+		notes = notes,
+		tools = tools_of,
+		folder = function(handle: string): string
+			return join(BOTS_DIR, handle)
+		end,
+		pane = pane,
+	}
+end
+
+local function on_key(pane: Pane, key: Key, cx: BlockCx): boolean
+	local name = key.name
+	local chord = key.ctrl or key.alt or key.meta
+	local handle = selected_of(pane)
+
+	-- One layer at a time takes the keys: a confirm strip, a form, an open recipe, a field.
+	if pane.confirm then
+		if name == "escape" then
+			pane.confirm = nil
+		elseif name == "enter" then
+			confirmed(pane, cx)
+			commit()
+		else
+			return false
+		end
+		return true
+	end
+	local form = pane.form
+	if form then
+		local start = Form.value(form, "start")
+		local result = Form.key(form, key)
+		if result == "cancel" then
+			pane.form = nil
+		elseif result == "submit" then
+			if submit_form(pane, form) then
+				pane.form = nil
+				commit()
+			end
+		elseif result == false then
+			return false
+		end
+		if form.kind == "bot" and Form.value(form, "start") ~= start then
+			restart_form(form, start)
+		end
+		hint_form(form)
+		return true
+	end
+	if pane.recipe then
+		if name == "escape" or name == "enter" or name == "q" then
+			pane.recipe = nil
+		elseif name == "e" and handle then
+			cx:open(join(BOTS_DIR, handle, "skills", pane.recipe.name .. ".md"))
+		else
+			return false
+		end
+		return true
+	end
+	local editing = pane.setup
+	if editing and handle then
+		local area = editing.edit.multi
+		if name == "escape" then
+			pane.setup = nil
+		elseif name == "tab" then
+			if setup_save(pane, handle) then
+				local at = table.find(Page.SETUP_FIELDS, editing.field) or 1
+				local step = if key.shift then -1 else 1
+				setup_start(pane, handle, Page.SETUP_FIELDS[(at - 1 + step) % #Page.SETUP_FIELDS + 1])
+			end
+		elseif name == "enter" and (not area or key.ctrl or key.meta) then
+			setup_save(pane, handle)
+		elseif name == "enter" then
+			editing.error = nil
+			Edit.key(editing.edit, name, nil, true)
+		elseif chord and name ~= "backspace" then
+			return false
+		elseif Edit.key(editing.edit, name, key.text, false, chord) then
+			editing.error = nil
+		else
+			return false
+		end
+		return true
+	end
+	if pane.focus == "composer" and pane.tab == "chat" and handle then
+		local draft = pane.drafts[handle]
+		if not draft then
+			draft = Edit.new("", true)
+			pane.drafts[handle] = draft
+		end
+		if name == "escape" then
+			pane.focus = nil
+		elseif name == "enter" and (key.shift or key.alt) then
+			Edit.key(draft, name, nil, true)
+		elseif name == "enter" then
+			send_draft(pane, handle, cx)
+		elseif name == "page_up" or name == "page_down" then
+			cx:frame({ { "scroll", CHAT_ID, if name == "page_up" then "page-up" else "page-down" } })
+			return false
+		elseif chord and name ~= "backspace" then
+			return false
+		elseif not Edit.key(draft, name, key.text, false, chord) then
+			return false
+		end
+		return true
+	end
+
+	if key.ctrl or key.alt or key.meta then
+		return false
+	end
+	if name == "n" then
+		pane.form = bot_form("assistant", cx.cwd)
+		return true
+	elseif name == "p" and key.shift then
+		state.paused = not state.paused
+		commit()
+		return true
+	end
+	if not handle then
+		return false
+	end
+	if name == "tab" or name == "[" or name == "]" then
+		local step = if (name == "tab" and key.shift) or name == "[" then -1 else 1
+		local at = table.find(Page.TABS, pane.tab) or 1
+		set_tab(pane, Page.TABS[(at - 1 + step) % #Page.TABS + 1])
+		return true
+	elseif name == "up" or name == "down" then
+		local at = table.find(order, handle) or 1
+		select_bot(pane, order[math.clamp(at + (if name == "down" then 1 else -1), 1, #order)])
+		return true
+	elseif name == "j" or name == "k" then
+		move_row(pane, handle, if name == "j" then 1 else -1)
+		return true
+	elseif name == "page_up" or name == "page_down" or name == "home" or name == "end" then
+		local how = if name == "page_up" then "page-up" elseif name == "page_down" then "page-down" elseif name == "home" then "start" else "end"
+		local showing_chat = pane.tab == "chat" and #(chats[handle] or {}) > 0
+		cx:frame({ { "scroll", if showing_chat then CHAT_ID else "main", how } })
+		return false
+	end
+
+	local tab = pane.tab
+	local shared: { [string]: string } = {
+		w = "wake",
+		s = "stop",
+		p = "toggle-pause",
+		o = "toggle-power",
+		c = "run-routines",
+		g = "go-to-pane",
+		f = "open-folder",
+		e = "open-definition",
+	}
+	local todo: string? = nil
+	if tab == "chat" then
+		local n = tonumber(name)
+		local open = Log.open_asks(chats[handle] or {})
+		local choices = if open[1] then open[1].choices else nil
+		if name == "enter" and bots[handle] then
+			pane.focus = "composer"
+			if not pane.drafts[handle] then
+				pane.drafts[handle] = Edit.new("", true)
+			end
+			return true
+		elseif n and choices and choices[n] then
+			say(pane, handle, choices[n], cx)
+			return true
+		end
+	elseif tab == "routines" then
+		todo = ({ r = "routine-run", space = "routine-pause", a = "routine-new", x = "routine-remove", enter = "routine-edit", delete = "routine-remove" } :: { [string]: string })[name]
+	elseif tab == "memory" then
+		if name == "a" then
+			todo = "lesson-add"
+		elseif name == "x" or name == "delete" then
+			local ids = Page.lesson_ids(notes[handle])
+			local picked = pane.picked.memory
+			local id = if picked and table.find(ids, picked) then picked else ids[1]
+			if id then
+				forget(handle, id)
+				read_notes()
+				cx:toast("info", "The lesson is removed")
+			end
+			return true
+		end
+	elseif tab == "skills" then
+		if name == "enter" then
+			todo = "recipe-open"
+		end
+	elseif tab == "setup" then
+		if name == "enter" and bots[handle] then
+			setup_start(pane, handle, Page.SETUP_FIELDS[1])
+			return true
+		end
+	end
+	todo = todo or shared[name]
+	if not todo then
+		return false
+	end
+	act(todo, handle, pane, cx)
+	commit()
+	return true
+end
+
+local function on_event(pane: Pane, ev: UiEvent, cx: BlockCx)
+	local node: string = if type(ev.id) == "string" then ev.id else ""
+	local last = string.match(node, "([^%.]+)$") or ""
+	local handle = selected_of(pane)
+	local form = pane.form
+
+	-- A question answered with one of its choices, wherever it is drawn.
+	local asker, ask_id = string.match(last, "^q%-(.+)%-([a-z0-9]+)$")
+	if ev.ev == "change" and asker and type(ev.value) == "string" then
+		for _, ask in Log.open_asks(chats[asker] or {}) do
+			if ask.id == ask_id then
+				wake(asker, ev.value, now(), ask)
+				pane.to_end = true
+			end
+		end
+		return
+	end
+
+	if ev.ev == "focus" then
+		local field = string.match(node, "^layer%.form%.([%w_]+)%.in$")
+		local setting: string? = if string.sub(node, 1, #SETUP_PREFIX) == SETUP_PREFIX
+			then string.match(node, "([%w_]+)%.in$")
+			else nil
+		if form and field then
+			Form.focus_on(form, field)
+		elseif node == "dock.composer" and handle and bots[handle] and not form then
+			pane.focus = "composer"
+			if not pane.drafts[handle] then
+				pane.drafts[handle] = Edit.new("", true)
+			end
+		elseif setting and handle and not form then
+			if not pane.setup or pane.setup.field ~= setting then
+				if setup_save(pane, handle) then
+					setup_start(pane, handle, setting)
+				end
+			end
+		end
+		return
+	elseif ev.ev == "select" or ev.ev == "activate" then
+		local item: string = if type(ev.item) == "string" then ev.item else ""
+		local choice = string.match(node, "^layer%.form%.([%w_]+)%.pick$")
+		if form and choice then
+			local start = Form.value(form, "start")
+			Form.pick(form, choice, item)
+			if form.kind == "bot" and Form.value(form, "start") ~= start then
+				restart_form(form, start)
+			end
+		elseif node == TABS_ID then
+			set_tab(pane, item)
+		elseif node == ROUTINES_ID and handle then
+			pane.picked.routines = item
+			if ev.ev == "activate" then
+				act("routine-edit", handle, pane, cx)
+			end
+		elseif node == SKILLS_ID and handle then
+			pane.picked.skills = item
+			if ev.ev == "activate" then
+				open_recipe(pane, handle)
+			end
+		elseif node == SETUP_PREFIX .. "hours.pick" and handle then
+			local why = set_field(handle, "hours", item)
+			if why then
+				cx:toast("error", `@{handle} was not changed`, why)
+			end
+			commit()
+		elseif last == "suggest" and ev.ev == "activate" and handle and bots[handle] then
+			local draft = pane.drafts[handle] or Edit.new("", true)
+			pane.drafts[handle] = draft
+			Edit.set(draft, item)
+			pane.focus = "composer"
+		end
+		return
+	elseif ev.ev == "change" then
+		local flag = string.match(node, "^" .. string.gsub(SETUP_PREFIX, "%.", "%%.") .. "(%a+)%.switch$")
+		if handle and (flag == "enabled" or flag == "paused") then
+			local why = set_field(handle, flag, ev.value == true)
+			if why then
+				cx:toast("error", `@{handle} was not changed`, why)
+			end
+			commit()
+		end
+		return
+	elseif ev.ev ~= "action" or type(ev.act) ~= "string" then
+		return
+	end
+
+	local name: string = ev.act
+	local value: string? = if type(ev.value) == "string" then ev.value else nil
+	if name == "confirm-no" then
+		pane.confirm = nil
+	elseif name == "confirm-yes" then
+		confirmed(pane, cx)
+		commit()
+	elseif name == "form-cancel" then
+		pane.form = nil
+	elseif name == "form-submit" then
+		if form and submit_form(pane, form) then
+			pane.form = nil
+			commit()
+		end
+	elseif name == "recipe-close" then
+		pane.recipe = nil
+	elseif name == "recipe-file" then
+		if handle and pane.recipe then
+			cx:open(join(BOTS_DIR, handle, "skills", pane.recipe.name .. ".md"))
+		end
+	elseif name == "new-bot" then
+		pane.form = bot_form(value or "assistant", cx.cwd)
+	elseif name == "pause-all" then
+		state.paused = not state.paused
+		commit()
+	elseif name == "pick" and value and sources[value] then
+		select_bot(pane, value)
+	elseif name == "answer" and value and sources[value] then
+		select_bot(pane, value)
+		set_tab(pane, "chat")
+		if bots[value] then
+			pane.focus = "composer"
+			if not pane.drafts[value] then
+				pane.drafts[value] = Edit.new("", true)
+			end
+		end
+	elseif name == "retry-check" and value then
+		local whose, routine = string.match(value, "^(.-)/(.*)$")
+		local bot = whose and bots[whose]
+		if bot and routine then
+			Crew.run_routine(state, bot, routine, now())
+			start_due_checks(now())
+			commit()
+		end
+	elseif name == "send" then
+		if handle then
+			send_draft(pane, handle, cx)
+		end
+	elseif name == "lesson-pick" and value then
+		pane.picked.memory = value
+	elseif name == "forget" and value and handle then
+		forget(handle, value)
+		read_notes()
+	else
+		-- An action on a bot: the one named, else the one shown.
+		local target = if value and sources[value] then value else handle
+		if not target then
+			return
+		end
+		if type(ev.item) == "string" and node == ROUTINES_ID then
+			pane.picked.routines = ev.item
+		elseif type(ev.item) == "string" and node == SKILLS_ID then
+			pane.picked.skills = ev.item
+		end
+		act(name, target, pane, cx)
+		commit()
+	end
+end
+
 tern.block.define("crew", {
 	font = "sans",
 
-	init = function(cx: BlockCx, _args: { string }, saved: any): Pane
-		local pane: Pane = { cx = cx, selected = nil }
-		if type(saved) == "table" and type(saved.selected) == "string" then
-			pane.selected = saved.selected
+	init = function(cx: BlockCx, args: { string }, saved: any): Pane
+		local pane: Pane = { cx = cx, selected = nil, tab = "chat", focus = nil, drafts = {}, picked = {}, to_end = true }
+		if type(saved) == "table" then
+			if type(saved.selected) == "string" then
+				pane.selected = saved.selected
+			end
+			if type(saved.tab) == "string" and table.find(Page.TABS, saved.tab) then
+				pane.tab = saved.tab
+			end
+		end
+		if args[1] == "new" then
+			pane.form = bot_form("assistant", cx.cwd)
 		end
 		panes[cx.pane] = pane
 		read_notes()
@@ -957,60 +2111,76 @@ tern.block.define("crew", {
 		return if line == "" then "Bots" else line
 	end,
 
-	view = function(pane: Pane, _cx: BlockCx): BlockView
-		return view(pane)
+	view = function(pane: Pane, cx: BlockCx): BlockView
+		local view, focus = Page.view(model_of(pane, cx))
+		-- The view diff carries no focus and no scrolling: both go as ops, after the frame that draws the
+		-- nodes they name.
+		local ops: { any } = {}
+		if focus ~= pane.sent_focus then
+			table.insert(ops, { "focus", (focus or tern.json.null) :: any })
+			pane.sent_focus = focus
+		end
+		if pane.to_end then
+			pane.to_end = nil
+			local handle = selected_of(pane)
+			if pane.tab == "chat" and handle and #(chats[handle] or {}) > 0 then
+				table.insert(ops, { "scroll", CHAT_ID, "end" })
+			end
+		end
+		if #ops > 0 then
+			cx:frame(ops)
+		end
+		return view
 	end,
 
 	key = function(pane: Pane, key: Key, cx: BlockCx): boolean?
-		if key.ctrl or key.alt or key.meta then
-			return false
-		end
-		local at = table.find(order, selected_of(pane) or "")
-		if key.name == "j" or key.name == "down" or key.name == "k" or key.name == "up" then
-			local step = if key.name == "j" or key.name == "down" then 1 else -1
-			pane.selected = order[math.clamp((at or 1) + step, 1, math.max(#order, 1))]
-			return true
-		end
-		local name = KEYS[key.name]
-		if not name or not at then
-			return false
-		end
-		act(name, order[at], cx)
-		commit()
-		return true
+		return on_key(pane, key, cx)
 	end,
 
 	event = function(pane: Pane, ev: UiEvent, cx: BlockCx)
-		local target = ev.item or selected_of(pane)
-		if not target or not sources[target] then
-			return
-		end
-		if ev.ev == "select" then
-			pane.selected = target
-		elseif ev.ev == "activate" then
-			pane.selected = target
-			act("go-to-pane", target, cx)
-		elseif ev.ev == "action" and ev.act == "forget" and type(ev.value) == "string" then
-			local chosen = selected_of(pane)
-			if chosen then
-				forget(chosen, ev.value)
-				read_notes()
-			end
-		elseif ev.ev == "action" and ev.act then
-			act(ev.act, target, cx)
-			commit()
-		end
+		on_event(pane, ev, cx)
 	end,
 
 	save = function(pane: Pane): any
-		return { selected = pane.selected }
+		return { selected = pane.selected, tab = pane.tab }
 	end,
 })
+
+tern.on("message", function(ev: HostMessage, _cx: EffectCx): any
+	local data = ev.data
+	if type(data) ~= "table" then
+		return { error = "not a request" }
+	end
+	local t = now()
+	if data.op == "poll" then
+		return poll(data, t)
+	elseif data.op == "bots" then
+		return { bots = listing(t) }
+	elseif data.op == "wake" then
+		return wake(data.handle, data.text, t)
+	elseif data.op == "form" then
+		-- "Bots: new bot" from the palette: the pane the window opened or found shows the form.
+		local pane = if type(data.pane) == "number" then panes[data.pane] else nil
+		if not pane then
+			return { error = "That pane shows no Bots block." }
+		end
+		pane.form = bot_form("assistant", pane.cx.cwd)
+		pcall(function()
+			pane.cx:render()
+		end)
+		return { ok = true }
+	elseif data.op == "pause_all" then
+		state.paused = data.value == true
+		commit()
+		return { ok = true }
+	end
+	return { error = "unknown request" }
+end)
 
 ---------------------------------------------------------------------------
 -- Start
 
-for _, dir in { BOTS_DIR, WAKE_DIR, TAKEN_DIR } do
+for _, dir in { BOTS_DIR, WAKE_DIR, TAKEN_DIR, TOLD_DIR, REQUESTS_DIR, ANSWERS_DIR } do
 	pcall(tern.fs.mkdir, dir)
 end
 scan(now())

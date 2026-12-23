@@ -1,0 +1,23 @@
+{
+	"version": 2,
+	"handle": "beacon",
+	"name": "Beacon",
+	"role": "Watches the field boxes",
+	"job": "Watch the demo boxes in the field. When one reports a fault or goes silent, find out why from its events and tell me what it needs.",
+	"instructions": "",
+	"cwd": "~",
+	"enabled": true,
+	"paused": false,
+	"hours": "always",
+	"routines": [
+		{
+			"id": "r1",
+			"what": "Find out why and tell me what the box needs.",
+			"when": {
+				"command": "python boxes_news.py",
+				"every_minutes": 15
+			},
+			"does": "tell"
+		}
+	]
+}

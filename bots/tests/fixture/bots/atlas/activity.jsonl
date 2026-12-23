@@ -1,0 +1,19 @@
+{"at": {{now-93600}}, "kind": "wake", "text": "A routine started it. Its agent was started for it.", "detail": "Weekdays at 09:00: Write the morning brief: what needs me today (my Jira cards, boxes with faults, pull requests that wait on me), then what can wait. A few lines each; say only what is new since yesterday. Only tells you."}
+{"at": {{now-93530}}, "kind": "told", "text": "Needs you today: DEMO-104 waits on you, PR 212 still runs its checks."}
+{"at": {{now-93525}}, "kind": "turn", "text": "Its turn ended after 1 min", "detail": "Brief sent."}
+{"at": {{now-90000}}, "kind": "wake", "text": "You wrote to it.", "detail": "Thanks. Keep an eye on PR 212 and tell me when its checks are green."}
+{"at": {{now-89960}}, "kind": "routine", "text": "It made a routine", "detail": "When `gh pr checks 212` reports something (looked at every 15 minutes): Tell me the result. Only tells you. Until: the checks of PR 212 are green."}
+{"at": {{now-89950}}, "kind": "turn", "text": "Its turn ended after under a minute", "detail": "Done. I look at PR 212 every 15 minutes."}
+{"at": {{now-82800}}, "kind": "wake", "text": "A routine started it.", "detail": "When `gh pr checks 212` reports something (looked at every 15 minutes): Tell me the result. Only tells you. Until: the checks of PR 212 are green."}
+{"at": {{now-82748}}, "kind": "routine", "text": "It stopped a routine", "detail": "When `gh pr checks 212` reports something (looked at every 15 minutes): Tell me the result. Only tells you. Until: the checks of PR 212 are green."}
+{"at": {{now-82740}}, "kind": "turn", "text": "Its turn ended after 1 min", "detail": "PR 212 is green: all 14 checks passed."}
+{"at": {{now-72000}}, "kind": "lesson", "text": "It wrote down a lesson", "detail": "Name a pull request by its number and its title, never by its number alone."}
+{"at": {{now-21600}}, "kind": "failure", "text": "Its check `gh pr list --search review-requested:@me --json number,title` failed", "detail": "The command ended with exit code 4: gh: not logged in to github.com"}
+{"at": {{now-7200}}, "kind": "wake", "text": "A routine started it.", "detail": "Weekdays at 09:00: Write the morning brief: what needs me today (my Jira cards, boxes with faults, pull requests that wait on me), then what can wait. A few lines each; say only what is new since yesterday. Only tells you."}
+{"at": {{now-7140}}, "kind": "recipe", "text": "It followed the recipe morning-brief", "detail": "it worked"}
+{"at": {{now-7115}}, "kind": "turn", "text": "Its turn ended after 1 min", "detail": "Brief sent."}
+{"at": {{now-3600}}, "kind": "ask", "text": "Box fa-demo-02 reported fault F02 twice this morning. Should I open a Jira card for it?"}
+{"at": {{now-3510}}, "kind": "answer", "text": "Open a card", "detail": "Box fa-demo-02 reported fault F02 twice this morning."}
+{"at": {{now-3435}}, "kind": "turn", "text": "Its turn ended after 1 min", "detail": "Opened DEMO-118 and linked both fault reports."}
+{"at": {{now-600}}, "kind": "wake", "text": "You wrote to it.", "detail": "Which of my pull requests wait on someone else?"}
+{"at": {{now-540}}, "kind": "turn", "text": "Its turn ended after 1 min", "detail": "Two of them: PR 205 waits on Mira's review, PR 209 waits on CI."}

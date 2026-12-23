@@ -1,5 +1,0 @@
-# The pane opens and draws in a headless Tern: lune run scripts/scenes.luau bots
-size 1200 760
-plugins run plugin.bots.open
-plugins expect "Last quiet"
-plugins expect "w wake"

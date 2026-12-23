@@ -1,0 +1,118 @@
+# The pane at half a screen, over the made-up bots of tests/fixture (tests/smoke.json names the folder; with
+# it set the plugin only shows: no agent starts and no check command runs):
+#   lune run scripts/scenes.luau bots
+size 1200 760
+plugins run plugin.bots.open
+zoom
+# What needs the owner comes first: a question with its choices, a check that is failing.
+plugins expect "Needs you"
+plugins expect "2 waiting on you"
+plugins expect "gh: not logged in to github.com"
+# The bots, folded to a strip at this width, each with its state in words.
+plugins expect "Waiting on you"
+plugins expect "Needs fixing"
+plugins expect "Working"
+plugins expect "Paused"
+# The first bot and its conversation.
+plugins expect "@atlas"
+plugins expect "Personal assistant"
+plugins expect "it is ready to merge"
+wait 400
+shot chat
+# A bot nobody wrote to yet says what it does.
+key ArrowDown
+plugins expect "@beacon"
+plugins expect "Watches the field boxes"
+wait 400
+shot empty
+# One that asked: its question waits in its conversation too.
+key ArrowDown
+plugins expect "@ledger"
+plugins expect "Keeps the release checklist"
+wait 400
+shot asked
+# One whose definition does not validate.
+key ArrowDown
+plugins expect "@relay"
+wait 400
+shot broken
+# One that works: the steps of its agent under the conversation.
+key ArrowDown
+plugins expect "@scout"
+plugins expect "Scout is working"
+wait 400
+shot working
+key ArrowDown
+plugins expect "@tally"
+wait 400
+shot paused
+key ArrowUp
+key ArrowUp
+key ArrowUp
+key ArrowUp
+key ArrowUp
+plugins expect "@atlas"
+# Routines: what the bot starts by itself, each a sentence.
+key Tab
+plugins expect "What Atlas starts by itself"
+plugins expect "Weekdays at 09:00:"
+plugins expect "reports something (looked at every 30 minutes):"
+plugins expect "Until: the 2.4 release is out."
+plugins expect "Only tells you what it found"
+wait 400
+shot routines
+# The form asks for a routine's four parts.
+type "a"
+expect-node ".sf-layer .sf-overlay .sf-field"
+wait 400
+shot routine-form
+key Escape
+wait 300
+# Removing asks first.
+type "x"
+expect-node ".sf-dock .sf-card"
+wait 300
+shot routine-remove
+key Escape
+wait 300
+key Tab
+plugins expect "What you taught Atlas"
+plugins expect "Never close a Jira card yourself."
+wait 400
+shot memory
+key Tab
+plugins expect "What Atlas knows how to do"
+plugins expect "morning-brief"
+plugins expect "Tidy the week's notes into notes/week.md."
+wait 400
+shot skills
+# Enter opens the picked recipe as a document.
+key Enter
+expect-node ".sf-layer .sf-overlay.at-side"
+wait 500
+shot recipe
+key Escape
+wait 300
+key Tab
+plugins expect "Its turn ended after 1 min"
+plugins expect "You wrote to it."
+plugins expect "It followed the recipe morning-brief"
+wait 400
+shot activity
+key Tab
+expect-node ".sf-main .sf-field"
+plugins expect "none: its agent starts with its next wake"
+wait 400
+shot setup
+# Enter edits the first field in place.
+key Enter
+wait 600
+shot setup-edit
+key Escape
+wait 300
+# A new bot starts from one of three starting points.
+type "n"
+expect-node ".sf-layer .sf-overlay .sf-field"
+wait 400
+shot new-bot
+key Escape

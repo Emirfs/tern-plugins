@@ -1,0 +1,20 @@
+{
+	"version": 2,
+	"handle": "ledger",
+	"name": "Ledger",
+	"role": "Keeps the release checklist",
+	"job": "Keep the release checklist of the firmware repository current: what is merged, what is still open, what blocks the next release.",
+	"instructions": "",
+	"cwd": "~",
+	"enabled": true,
+	"paused": false,
+	"hours": "office",
+	"routines": [
+		{
+			"id": "r1",
+			"what": "Bring the release checklist up to date and tell me what blocks the release.",
+			"at": "daily 17:00",
+			"does": "act"
+		}
+	]
+}

@@ -1,7 +1,8 @@
 --!strict
 -- Window half: asks the host half for wakes and hands each one to its bot's agent (the only place that can:
--- agents are reached through a window), plus the commands, the status segment, the links the block opens
--- (`tern-bots:wake/<handle>`, `tern-bots:pane/<id>`) and Carly's `bots()` and `wake(handle, text)`.
+-- agents are reached through a window), and tells it what the bots' agents say and do. Plus the commands, the
+-- status segment, the links the block opens (`tern-bots:pane/<id>`, `tern-bots:stop/<id>`) and Carly's
+-- `bots()` and `wake(handle, text)`.
 --
 -- Nothing is kept here: which wakes wait, which are out and what became of them is the host half's, in
 -- `state.json`. For each wake it takes, this half writes what it did to `taken/<id>.json` in the same call
@@ -33,8 +34,14 @@ type Job = {
 }
 type Outcome = { v: number, id: string, result: string, pane: number?, error: string? }
 
+-- What the host half hears of an agent's last words, and how many steps of a working agent it is shown.
+local LAST_CHARS = 16000
+local STEPS_SHOWN = 5
+
 -- The status segment's text, as the host last gave it.
 local line = ""
+-- The bots' panes, as the host last named them: `true` for one whose agent's steps a pane shows.
+local follow: { [number]: boolean } = {}
 -- When the last poll left, while its answer is still out.
 local asked_at: number? = nil
 
@@ -164,12 +171,50 @@ local function deliver(cx: WindowCx, job: Job): Outcome?
 	return outcome
 end
 
+-- The last steps of an agent's turn, from its transcript (omp only): what it said, the tools it called.
+local function steps_of(cx: WindowCx, pane: number): { any }?
+	local ok, messages = pcall(function(): { AgentMessage }
+		return cx.agents:transcript(pane, { last = 3 })
+	end)
+	if not ok then
+		return nil
+	end
+	local steps: { any } = {}
+	for _, message in messages do
+		if message.role == "assistant" then
+			local said = string.match(message.text, "[^\r\n]+")
+			if said and not string.match(said, "^%s*$") then
+				table.insert(steps, { title = string.sub(said, 1, 200) })
+			end
+			for _, tool in message.tools do
+				local name, target = tool.name or tool.title, tool.target
+				table.insert(steps, {
+					title = if type(name) == "string" and name ~= "" then name else "tool",
+					target = if type(target) == "string" then string.sub(target, 1, 200) else nil,
+				})
+			end
+		end
+	end
+	local from = math.max(1, #steps - STEPS_SHOWN + 1)
+	return tern.json.array(table.move(steps, from, #steps, 1, {}))
+end
+
 local function agents(cx: WindowCx): { any }
 	local seen = {}
 	for _, block in cx.agents:list() do
 		-- Only this machine's panes: a remote host's are not the local host half's to know.
 		if block.pane < REMOTE_PANES then
-			table.insert(seen, { pane = block.pane, state = block.state, session = block.omp_session_file })
+			local row: { [string]: any } = { pane = block.pane, state = block.state, session = block.omp_session_file }
+			local shown = follow[block.pane]
+			if shown ~= nil then
+				-- A bot's pane: its last words end up in its conversation when its turn ends.
+				row.model = block.model
+				row.last = if block.last_message then string.sub(block.last_message, 1, LAST_CHARS) else nil
+				if shown and block.state == "working" then
+					row.tail = steps_of(cx, block.pane)
+				end
+			end
+			table.insert(seen, row)
 		end
 	end
 	return tern.json.array(seen)
@@ -189,6 +234,12 @@ local function poll(cx: WindowCx)
 		if type(answer.line) == "string" and answer.line ~= line then
 			line = answer.line
 			tern.chrome.refresh()
+		end
+		follow = {}
+		for _, entry in if type(answer.follow) == "table" then answer.follow else {} do
+			if type(entry) == "table" and type(entry.pane) == "number" then
+				follow[entry.pane] = entry.tail == true
+			end
 		end
 		local answered = false
 		for _, job in if type(answer.jobs) == "table" then answer.jobs else {} do
@@ -260,29 +311,15 @@ local function report(cx: WindowCx, what: string, answer: any, err: string?): bo
 	return true
 end
 
-local function wake(cx: WindowCx, handle: string, text: string)
-	send(cx, { op = "wake", handle = handle, text = text }, function(answer, err, fresh)
-		if report(fresh, `@{handle} was not woken`, answer, err) then
-			if answer.waits then
-				fresh:toast("info", `@{handle} will get it later`, answer.waits)
-			end
-			poll(fresh)
-		end
-	end)
-end
-
-local function ask_wake(cx: WindowCx, handle: string)
-	cx:prompt({ placeholder = `What should @{handle} do?`, action = "wake" }):next(function(text, _err, fresh)
-		if fresh and text and not string.match(text, "^%s*$") then
-			wake(fresh, handle, text)
-		end
-	end)
-end
-
 tern.route.link(function(link: LinkRequest, cx: WindowCx): RouteDecision?
-	local handle = string.match(link.url, "^tern%-bots:wake/([a-z0-9%-]+)$")
-	if handle then
-		ask_wake(cx, handle)
+	local working = tonumber(string.match(link.url, "^tern%-bots:stop/(%d+)$"))
+	if working then
+		-- Stop in the pane: the agent's turn ends, its block and its conversation stay.
+		if not pcall(function()
+			cx.agents:interrupt(working)
+		end) then
+			cx:toast("info", "That pane is not in this window")
+		end
 		return { handled = true }
 	end
 	local pane = tonumber(string.match(link.url, "^tern%-bots:pane/(%d+)$"))
@@ -297,20 +334,28 @@ tern.route.link(function(link: LinkRequest, cx: WindowCx): RouteDecision?
 	return nil
 end)
 
+-- Shows the Bots block, opening it (with `args`) when this session has none. Returns its pane and whether
+-- it was there already; nil when it could not open.
+local function show(cx: WindowCx, args: { string }?): (number?, boolean)
+	for _, pane in cx.session:panes() do
+		if pane.block == KIND and not pane.parked then
+			cx.layout:focus(pane.pane)
+			return pane.pane, true
+		end
+	end
+	local opened = cx:new_block(KIND, args, "beside")
+	if opened == nil then
+		cx:toast("error", "Bots could not open", "Its host half is not loaded: see Preferences › Plugins.")
+	end
+	return opened, false
+end
+
 tern.command({
 	id = "open",
 	title = "Bots: open",
 	icon = "sparkle",
 	run = function(cx: WindowCx)
-		for _, pane in cx.session:panes() do
-			if pane.block == KIND and not pane.parked then
-				cx.layout:focus(pane.pane)
-				return
-			end
-		end
-		if cx:new_block(KIND, nil, "beside") == nil then
-			cx:toast("error", "Bots could not open", "Its host half is not loaded: see Preferences › Plugins.")
-		end
+		show(cx)
 	end,
 })
 
@@ -319,34 +364,13 @@ tern.command({
 	title = "Bots: new bot",
 	icon = "sparkle",
 	run = function(cx: WindowCx)
-		local focused = cx.session:focused()
-		local info = focused and cx.session:pane(focused)
-		local here = if info and info.cwd and info.cwd ~= "" then info.cwd else "~"
-		cx:prompt({ placeholder = "Handle: lowercase letters, digits and dashes (reviewer)", action = "next" })
-			:next(function(handle, _err, cx2)
-				if not cx2 or not handle or string.match(handle, "^%s*$") then
-					return
-				end
-				handle = string.match(handle, "^%s*(.-)%s*$") or handle
-				cx2:prompt({ value = handle, placeholder = "Name, as people read it", action = "next" })
-					:next(function(name, _err2, cx3)
-						if not cx3 or not name then
-							return
-						end
-						cx3:prompt({ value = here, placeholder = "Folder the bot works in", action = "create" })
-							:next(function(cwd, _err3, cx4)
-								if not cx4 or not cwd then
-									return
-								end
-								local request = { op = "new", handle = handle, name = name, cwd = cwd }
-								send(cx4, request, function(answer, err, fresh)
-									if report(fresh, "The bot was not made", answer, err) then
-										fresh:open(answer.path)
-									end
-								end)
-							end)
-					end)
+		-- A block opened now starts with the form; one that was there is told to show it.
+		local pane, there = show(cx, { "new" })
+		if pane and there then
+			send(cx, { op = "form", pane = pane }, function(answer, err, fresh)
+				report(fresh, "The form did not open", answer, err)
 			end)
+		end
 	end,
 })
 

@@ -1,0 +1,20 @@
+{
+	"version": 2,
+	"handle": "tally",
+	"name": "Tally",
+	"role": "Counts the open issues",
+	"job": "Each Monday count the open issues by label and tell me which labels grew.",
+	"instructions": "",
+	"cwd": "~",
+	"enabled": true,
+	"paused": true,
+	"hours": "always",
+	"routines": [
+		{
+			"id": "r1",
+			"what": "Count the open issues by label and tell me which labels grew since last week.",
+			"at": "mon 08:30",
+			"does": "tell"
+		}
+	]
+}

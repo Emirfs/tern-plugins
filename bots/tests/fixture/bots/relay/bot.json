@@ -1,0 +1,12 @@
+{
+	"version": 2,
+	"handle": "relay",
+	"name": "Relay",
+	"role": "Passes customer mail on",
+	"job": "Read the support inbox and hand each mail to the bot whose job it is.",
+	"cwd": "~",
+	"enabled": true,
+	"paused": false,
+	"hours": "nights",
+	"routines": []
+}

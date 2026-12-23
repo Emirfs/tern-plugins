@@ -1,0 +1,5 @@
+{"at": {{now-10800}}, "kind": "wake", "text": "You wrote to it. Its agent was started for it.", "detail": "What blocks 2.4?"}
+{"at": {{now-10675}}, "kind": "turn", "text": "Its turn ended after 2 min", "detail": "One thing: PR 209 is not merged."}
+{"at": {{now-780}}, "kind": "wake", "text": "A routine started it.", "detail": "Every day at 17:00: Bring the release checklist up to date and tell me what blocks the release."}
+{"at": {{now-720}}, "kind": "ask", "text": "PR 209 has been red for two days because the Windows runner is offline. What should I do with it on the checklist?"}
+{"at": {{now-715}}, "kind": "turn", "text": "Its turn ended after 1 min"}

@@ -1,0 +1,24 @@
+{
+	"version": 2,
+	"handle": "scout",
+	"name": "Scout",
+	"role": "Reviews what lands on main",
+	"job": "Review every commit that lands on main of the firmware repository. Say what is risky, and fix what is plainly wrong on a branch of your own.",
+	"instructions": "Never push to main.",
+	"cwd": "~",
+	"model": "anthropic/claude-sonnet-5-5",
+	"enabled": true,
+	"paused": false,
+	"hours": "always",
+	"routines": [
+		{
+			"id": "r1",
+			"what": "Review the new commits.",
+			"when": {
+				"command": "git fetch -q && git log --oneline HEAD..origin/main",
+				"every_minutes": 15
+			},
+			"does": "act"
+		}
+	]
+}

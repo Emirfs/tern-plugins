@@ -1,0 +1,53 @@
+# The same pane across a whole screen: the bots are a list on the left, the picked bot on the right. Over
+# tests/fixture, as views.txt.
+size 2400 760
+plugins run plugin.bots.open
+zoom
+plugins expect "Needs you"
+# The list says who each bot is and what it does right now.
+plugins expect "Personal assistant"
+plugins expect "Watches the field boxes"
+plugins expect "Keeps the release checklist"
+plugins expect "Reviews what lands on main"
+plugins expect "Counts the open issues"
+plugins expect "Waiting on you"
+plugins expect "Needs fixing"
+plugins expect "@atlas"
+plugins expect "it is ready to merge"
+wait 400
+shot chat
+key Tab
+plugins expect "What Atlas starts by itself"
+plugins expect "Friday at 16:00:"
+plugins expect "Only tells you what it found"
+wait 400
+shot routines
+key Tab
+plugins expect "What you taught Atlas"
+wait 400
+shot memory
+key Tab
+plugins expect "What Atlas knows how to do"
+plugins expect "open-fault-card"
+wait 400
+shot skills
+key Tab
+plugins expect "It followed the recipe morning-brief"
+wait 400
+shot activity
+key Tab
+expect-node ".sf-main .sf-field"
+wait 400
+shot setup
+# The bot that asked, picked from the list.
+key ArrowDown
+key ArrowDown
+plugins expect "@ledger"
+key Shift+Tab
+key Shift+Tab
+key Shift+Tab
+key Shift+Tab
+key Shift+Tab
+plugins expect "Everything else on the checklist is done."
+wait 400
+shot asked

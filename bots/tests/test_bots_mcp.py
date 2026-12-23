@@ -3,6 +3,8 @@ import json
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -151,9 +153,160 @@ class Recipes(Case):
         self.assertTrue(failed)
         self.assertIn("no recipe named never-saved", text)
 
-    def test_the_server_offers_the_three_tools(self):
+    def test_the_server_offers_its_six_tools(self):
         listed = self.server.handle({"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
-        self.assertEqual([tool["name"] for tool in listed["result"]["tools"]], ["lesson", "skill_save", "skill_used"])
+        self.assertEqual([tool["name"] for tool in listed["result"]["tools"]], ["lesson", "skill_save", "skill_used", "tell", "ask", "routine"])
+
+
+class Told(Case):
+    """What a bot says to its owner is left in `told/` for the host half to take in."""
+
+    def notes(self):
+        folder = self.data / "told"
+        if not folder.is_dir():
+            return []
+        read = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(folder.glob("*.json"))]
+        return sorted(read, key=lambda note: note["kind"])
+
+    def test_tell_leaves_what_the_bot_said_for_its_own_conversation(self):
+        text, failed = self.call(41, "tell", text="  The build is green again.  ")
+        self.assertFalse(failed, text)
+        (note,) = self.notes()
+        self.assertEqual({key: note[key] for key in ("v", "handle", "kind", "text")},
+                         {"v": 1, "handle": "reviewer", "kind": "tell", "text": "The build is green again."})
+        self.assertEqual(note["id"] + ".json", next((self.data / "told").glob("*.json")).name)
+        self.assertLessEqual(abs(note["at"] - time.time()), 5)
+        self.assertEqual(list((self.data / "told").glob(".*")), [], "a temporary file was left behind")
+
+    def test_tell_refuses_nothing_to_say_too_much_and_a_caller_that_is_no_bot(self):
+        for arguments in ({"text": "   "}, {"text": "x" * (bots_mcp.TELL_CHARS + 1)}):
+            text, failed = self.call(41, "tell", **arguments)
+            self.assertTrue(failed, text)
+        text, failed = self.call(7, "tell", text="Hello")
+        self.assertTrue(failed)
+        self.assertIn("say which bot you mean", text)
+        self.assertEqual(self.notes(), [])
+        text, failed = self.call(7, "tell", text="On its behalf.", bot="@watcher")
+        self.assertFalse(failed, text)
+        self.assertEqual(self.notes()[0]["handle"], "watcher")
+
+    def test_ask_leaves_a_question_with_an_id_and_its_choices(self):
+        text, failed = self.call(41, "ask", question="Revert the commit?", choices=["Revert it", " Leave it "])
+        self.assertFalse(failed, text)
+        self.assertIn("End your turn", text)
+        (note,) = self.notes()
+        self.assertEqual(note["kind"], "ask")
+        self.assertEqual(note["text"], "Revert the commit?")
+        self.assertEqual(note["choices"], ["Revert it", "Leave it"])
+        self.assertRegex(note["id"], r"^[0-9a-f]{8}$")
+
+    def test_an_open_question_has_no_choices(self):
+        self.call(41, "ask", question="Which branch is the release cut from?")
+        self.assertEqual(self.notes()[0]["choices"], [])
+
+    def test_ask_refuses_what_is_no_question(self):
+        too_many = [f"Choice {n}" for n in range(bots_mcp.CHOICES + 1)]
+        for arguments in ({"question": " "}, {"question": "Which?", "choices": too_many},
+                          {"question": "Which?", "choices": ["ok", 3]},
+                          {"question": "Which?", "choices": ["x" * (bots_mcp.CHOICE_CHARS + 1)]},
+                          {"question": "Which?", "choices": "this one"}):
+            text, failed = self.call(41, "ask", **arguments)
+            self.assertTrue(failed, f"{arguments}: {text}")
+        self.assertEqual(self.notes(), [])
+
+    def test_lessons_and_recipes_leave_a_note_for_the_activity(self):
+        self.call(41, "lesson", text="Never push to main.")
+        self.call(41, "skill_save", name="fix-build", description="When the build is red.", steps="1. Look.")
+        self.call(41, "skill_used", name="fix-build", worked=True)
+        notes = self.notes()
+        self.assertEqual([note["kind"] for note in notes], ["lesson", "recipe", "used"])
+        self.assertEqual(notes[0]["text"], "Never push to main.")
+        self.assertEqual((notes[1]["name"], notes[1]["text"]), ("fix-build", "When the build is red."))
+        self.assertEqual((notes[2]["name"], notes[2]["worked"]), ("fix-build", True))
+
+
+class Routines(Case):
+    """`routine` reads the bot's definition itself and asks the host half for every change."""
+
+    def host(self, answer):
+        """Stands in for the host half once: answers the first request it finds with `answer(request)`."""
+        seen = []
+
+        def serve():
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                for path in (self.data / "requests").glob("*.json") if (self.data / "requests").is_dir() else ():
+                    asked = json.loads(path.read_text(encoding="utf-8"))
+                    seen.append(asked)
+                    reply = answer(asked)
+                    (self.data / "answers").mkdir(exist_ok=True)
+                    temporary = self.data / "answers" / f".{path.name}.tmp"
+                    temporary.write_text(json.dumps({"v": 1, "request": asked["id"], **reply}), encoding="utf-8")
+                    os.replace(temporary, self.data / "answers" / path.name)
+                    path.unlink()
+                    return
+                time.sleep(0.02)
+
+        thread = threading.Thread(target=serve)
+        thread.start()
+        self.addCleanup(thread.join)
+        return seen
+
+    def test_list_reads_the_definition_and_a_version_1_file_reads_the_same(self):
+        text, failed = self.call(41, "routine")
+        self.assertFalse(failed, text)
+        self.assertEqual(text, "You have no routines.")
+        definition = {"version": 2, "handle": "reviewer", "routines": [
+            {"id": "r1", "what": "Write the brief.", "at": "weekdays 09:00", "does": "tell"}]}
+        (self.data / "bots" / "reviewer" / "bot.json").write_text(json.dumps(definition), encoding="utf-8")
+        text, failed = self.call(41, "routine", op="list")
+        self.assertEqual(json.loads(text), definition["routines"])
+        old = {"handle": "watcher", "checks": [{"command": "./news.sh", "every_minutes": 15}],
+               "schedules": [{"spec": "daily 18:00", "prompt": "Close the day."}]}
+        (self.data / "bots" / "watcher" / "bot.json").write_text(json.dumps(old), encoding="utf-8")
+        text, failed = self.call(7, "routine", bot="watcher")
+        self.assertEqual(json.loads(text), [
+            {"id": "r1", "what": "", "when": {"command": "./news.sh", "every_minutes": 15}},
+            {"id": "r2", "what": "Close the day.", "at": "daily 18:00"}])
+
+    def test_add_asks_the_host_half_and_says_what_it_made(self):
+        seen = self.host(lambda asked: {"ok": True, "id": "r2", "text": "Weekdays at 09:00: Check the build."})
+        wanted = {"what": "Check the build.", "at": "weekdays 09:00"}
+        text, failed = self.call(41, "routine", op="add", routine=wanted)
+        self.assertFalse(failed, text)
+        self.assertEqual(text, "Made routine r2: Weekdays at 09:00: Check the build.")
+        (asked,) = seen
+        self.assertEqual({key: asked[key] for key in ("v", "handle", "op", "routine", "routine_id")},
+                         {"v": 1, "handle": "reviewer", "op": "add", "routine": wanted, "routine_id": None})
+        self.assertEqual(list((self.data / "answers").glob("*.json")), [], "the answer was left behind")
+
+    def test_what_the_host_half_refuses_is_the_tools_error(self):
+        seen = self.host(lambda asked: {"ok": False, "error": 'routine.at: "whenever" is no time.'})
+        text, failed = self.call(41, "routine", op="change", id="r1", routine={"at": "whenever"})
+        self.assertTrue(failed)
+        self.assertIn('"whenever" is no time.', text)
+        self.assertEqual((seen[0]["op"], seen[0]["routine_id"]), ("change", "r1"))
+
+    def test_stop_names_the_routine_and_sends_none(self):
+        seen = self.host(lambda asked: {"ok": True, "id": asked["routine_id"], "text": "Stopped."})
+        text, failed = self.call(41, "routine", op="stop", id=" r3 ")
+        self.assertFalse(failed, text)
+        self.assertEqual(text, "Stopped routine r3.")
+        self.assertEqual((seen[0]["routine"], seen[0]["routine_id"]), (None, "r3"))
+
+    def test_without_an_answer_nothing_is_left_waiting(self):
+        with mock.patch.object(bots_mcp, "ANSWER_SECONDS", 0.3):
+            text, failed = self.call(41, "routine", op="pause", id="r1")
+        self.assertTrue(failed)
+        self.assertIn("did not answer", text)
+        self.assertEqual(list((self.data / "requests").glob("*.json")), [], "the request would be applied later")
+
+    def test_a_change_needs_its_parts(self):
+        for arguments in ({"op": "add"}, {"op": "change", "id": "r1"}, {"op": "pause"}, {"op": "stop", "id": " "},
+                          {"op": "sometimes"}):
+            text, failed = self.call(41, "routine", **arguments)
+            self.assertTrue(failed, f"{arguments}: {text}")
+        self.assertFalse((self.data / "requests").exists(), "a refused call still asked the host half")
 
 
 if __name__ == "__main__":

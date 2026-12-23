@@ -1,8 +1,8 @@
 schema = 1
 id = "bots"
 name = "Bots"
-version = "0.1.0"
-description = "Named agents with a job that Tern wakes when there is something to do: check commands, schedules and messages."
+version = "0.2.0"
+description = "Teammates with a name and a job: write to a bot, answer what it asks, and read what it starts by itself as routines. Tern wakes it only when there is something to do."
 icon = "sparkle"
 host = "host.luau"
 window = "window.luau"

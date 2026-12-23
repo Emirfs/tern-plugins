@@ -1,0 +1,15 @@
+{"at": {{now-93600}}, "kind": "wake", "trigger": "schedule", "text": "Weekdays at 09:00: Write the morning brief: what needs me today (my Jira cards, boxes with faults, pull requests that wait on me), then what can wait. A few lines each; say only what is new since yesterday. Only tells you."}
+{"at": {{now-93530}}, "kind": "bot", "via": "tell", "text": "**Needs you today**\n\n- DEMO-104 *Pump controller drops MQTT at night*: the customer answered, it waits on you.\n- PR 212 *Retry the OTA chunk on CRC error*: two reviewers approved, the checks still run.\n\n**Can wait**\n\n- Box `fa-demo-02` was silent for 12 minutes at 03:10 and came back by itself."}
+{"at": {{now-90000}}, "kind": "owner", "text": "Thanks. Keep an eye on PR 212 and tell me when its checks are green."}
+{"at": {{now-89960}}, "kind": "routine", "op": "added", "by": "bot", "text": "When `gh pr checks 212` reports something (looked at every 15 minutes): Tell me the result. Only tells you. Until: the checks of PR 212 are green."}
+{"at": {{now-89955}}, "kind": "bot", "via": "tell", "text": "Done. I look at PR 212 every 15 minutes and stop once its checks are green."}
+{"at": {{now-82800}}, "kind": "wake", "trigger": "check", "text": "When `gh pr checks 212` reports something (looked at every 15 minutes): Tell me the result. Only tells you. Until: the checks of PR 212 are green."}
+{"at": {{now-82750}}, "kind": "bot", "via": "tell", "text": "PR 212 is green: all 14 checks passed. I stopped the routine."}
+{"at": {{now-82748}}, "kind": "routine", "op": "stopped", "by": "bot", "text": "When `gh pr checks 212` reports something (looked at every 15 minutes): Tell me the result. Only tells you. Until: the checks of PR 212 are green."}
+{"at": {{now-7200}}, "kind": "wake", "trigger": "schedule", "text": "Weekdays at 09:00: Write the morning brief: what needs me today (my Jira cards, boxes with faults, pull requests that wait on me), then what can wait. A few lines each; say only what is new since yesterday. Only tells you."}
+{"at": {{now-7120}}, "kind": "bot", "via": "tell", "text": "**Needs you today**\n\n- PR 212 is green and has two approvals: it is yours to merge.\n- DEMO-117 *Box loses its Wi-Fi after an update* was handed to you yesterday evening.\n\n**Can wait**\n\n- Three boxes run firmware 0.7.1; 0.7.2 is out since Monday."}
+{"at": {{now-3600}}, "kind": "ask", "id": "a1f0", "text": "Box `fa-demo-02` reported fault F02 twice this morning. Should I open a Jira card for it?", "choices": ["Open a card", "Only watch it"]}
+{"at": {{now-3510}}, "kind": "answer", "ask": "a1f0", "text": "Open a card"}
+{"at": {{now-3440}}, "kind": "bot", "via": "tell", "text": "Opened DEMO-118 and linked both fault reports."}
+{"at": {{now-600}}, "kind": "owner", "text": "Which of my pull requests wait on someone else?"}
+{"at": {{now-540}}, "kind": "bot", "via": "turn", "text": "Two of them:\n\n1. PR 205 *Sign the release with the new key* waits on Mira's review since Tuesday.\n2. PR 209 *Drop the legacy bootloader path* waits on CI: the Windows runner is offline.\n\nPR 212 waits on nobody: it is ready to merge."}

@@ -1,19 +1,68 @@
 # Bots
 
-A bot is a named agent with a job that Tern wakes when there is something to do: a check command printed
-news, a schedule fired, or someone wrote to it. Between wakes nothing runs and no model is called.
+A bot is a teammate with a name and a job: an agent that Tern wakes when there is something to do (you wrote
+to it, one of its routines came due, another agent sent it a message). Between wakes nothing runs and no
+model is called. You talk to a bot in one kept conversation, it asks when it needs a decision, and what it
+starts by itself is a list of routines you can read as sentences.
 
-- **Bots: open** shows the `Bots` block: every bot, its state, its next check, when its check was last
-  quiet, its last wake and why; for the selected bot its job, checks with their last output, schedules,
-  lessons and recipes.
-- **Bots: new bot** asks for a handle, a name and a folder, writes the definition and opens it.
+![The Bots pane: what needs you, the bots, and the conversation with one of them](docs/screenshot.png)
+
+- **Bots: open** shows the pane.
+- **Bots: new bot** opens the pane with the form for a new bot.
 - **Bots: pause everything** / **Bots: resume everything**.
-- The status bar's plugin segment reads `Bots 1 working · 3 idle`; a click opens the block.
+- The status bar's plugin segment reads `Bots 1 needs you · 1 working · 3 idle`; a click opens the pane.
 - Carly gets `plugins.bots.bots()` and `plugins.bots.wake(handle, text)`.
 
-Keys in the block (also in a row's right-click menu): `j`/`k` move, `w` wake now with a text, `p` pause or
-resume, `o` turn on or off, `c` run its checks now, `e` open its definition in Tern's editor, `f` open its
-folder, `g` or Enter go to its pane.
+## The pane
+
+The head row says how many bots work and how many wait on you, and holds **Pause everything** and **New
+bot**. Under it:
+
+**Needs you** appears only when something does: a question a bot asked (answer with one of its choices right
+there, or write the answer), an agent that waits for input in its pane, a bot whose agent could not be
+started, a check that is failing. Each card has the one action that settles it.
+
+**The bots** are a list on the left of a wide pane and a strip above the bot in a narrow one (under 170
+columns): a face, the name, the state in words (`Working`, `Waiting on you`, `Idle`, `Paused`, `Off`,
+`Needs fixing`), and in the list the last thing said.
+
+**The picked bot** has its name, state, what comes next, and **Stop** (while it works), **Wake now** and
+**Pause**; the `…` menu holds the rest (run its checks now, open its pane, its folder, its definition, turn
+it off, delete it). Six views:
+
+| View | Shows |
+| --- | --- |
+| **Chat** | The kept conversation, oldest at the top: what you wrote, what the bot told you, its questions with their choices, a marker where a routine or another agent woke it. While it works, the steps of its agent. The message box is at the bottom of the pane; a new bot's empty conversation offers three things to ask. Writing while a question is open answers that question |
+| **Routines** | What the bot starts by itself, one sentence each ("Weekdays at 09:00: Write the morning brief."), with when it comes next, when it last ran and how that ended. The picked routine shows its four parts (What, Starts, Does, Until) and its last output or failure, with **Run now**, **Pause**, **Change…** and **Remove** |
+| **Memory** | The lessons you taught it, newest first; add one, remove one |
+| **Skills** | Its recipes: when to use each, how often it was used and worked; Enter opens one as a document |
+| **Activity** | What it did, newest first: wakes and what started them, turns and how long they took, what it told and asked, lessons and recipes it wrote, routines it changed, failures |
+| **Setup** | Who it is (name, role, job, instructions), its computer (folder, agent command, model, hours, the tools its agent has), its pane and its files. A field is edited in place and written to `bot.json` |
+
+A bot whose definition does not validate is listed as `Needs fixing`, with what is wrong where its
+conversation would be, and never runs.
+
+Keys (the row at the bottom of the pane always shows the ones that work now):
+
+| Key | Does |
+| --- | --- |
+| `↑` `↓` | Pick a bot |
+| `Tab` / `Shift+Tab`, `]` / `[` | Next and previous view |
+| `Enter` | Chat: write (then `Enter` sends, `Shift+Enter` breaks the line, `Esc` leaves the box). Routines: change the picked one. Skills: open the recipe. Setup: edit (then `Enter` saves, `Tab` saves and goes on, `Esc` leaves it as it was) |
+| `1`…`9` | Answer the picked bot's open question with that choice |
+| `j` `k` | Move in the view's list |
+| `w` | Wake now: the bot looks over its job and tells you what it found |
+| `s` | Stop its turn |
+| `p`, `Shift+P` | Pause or resume the bot; pause or resume everything |
+| `o` | Turn it on or off |
+| `c` | Run its checks now |
+| `g`, `f`, `e` | Go to its pane, open its folder, open its definition |
+| `n` | New bot |
+| `a`, `x` | Routines and Memory: add one, remove the picked one (a routine asks first) |
+| `r`, `Space` | Routines: run the picked one now, pause or resume it |
+
+In a form `Tab` goes to the next field, the arrows change a choice, `Ctrl+Enter` makes it and `Esc`
+cancels.
 
 ## The model
 
@@ -23,11 +72,16 @@ Linux):
 
 | Path | Written by | Holds |
 | --- | --- | --- |
-| `bots/<handle>/bot.json` | you (and the block's pause and on/off) | The bot's definition |
-| `bots/<handle>/lessons.json` | the `lesson` tool, the block's Remove | What you taught the bot |
+| `bots/<handle>/bot.json` | you, the pane, the bot's `routine` tool (through the host half) | The bot's definition |
+| `bots/<handle>/bot.v1.json` | the host half, once | The definition as it was before it was upgraded to version 2 |
+| `bots/<handle>/chat.jsonl` | the host half | The conversation, one JSON object per line, the newest 400 |
+| `bots/<handle>/activity.jsonl` | the host half | What the bot did, one JSON object per line, the newest 300 |
+| `bots/<handle>/lessons.json` | the `lesson` tool, the pane's Memory view | What you taught the bot |
 | `bots/<handle>/skills/<name>.md`, `<name>.json` | `skill_save`, `skill_used` | Its recipes and how often each was used and worked |
 | `bots/<handle>/BRIEF.md` | the host half, at each wake | What the bot's agent is told when it starts |
 | `wake/<any name>.json` | other programs | A wake for a bot; deleted once taken |
+| `told/<id>.json` | the bot's tools | What a bot said, asked or wrote down; taken into its files and deleted |
+| `requests/<id>.json`, `answers/<id>.json` | the `routine` tool, the host half | A change to a bot's routines and what came of it |
 | `bots.json` | the host half | The directory other tools read |
 | `state.json` | the host half | Next times, last results, panes, wakes that wait |
 | `taken/<id>.json` | a window, for a moment | What it did with a wake it took |
@@ -36,43 +90,72 @@ Linux):
 
 ```json
 {
+	"version": 2,
 	"handle": "reviewer",
 	"name": "Reviewer",
+	"role": "Reviews what lands on main",
 	"job": "Watch the firmware repository and review what lands on main.",
 	"instructions": "Answer in a few lines. Never push.",
 	"cwd": "C:/work/firmware",
 	"enabled": true,
 	"paused": false,
 	"hours": "office",
-	"checks": [{ "command": "./news.ps1", "every_minutes": 15 }],
-	"schedules": [{ "spec": "weekdays 09:00", "prompt": "Write the morning summary of open reviews." }]
+	"routines": [
+		{ "id": "r1", "what": "Write the morning summary of open reviews.", "at": "weekdays 09:00", "does": "tell" },
+		{ "id": "r2", "what": "Review what landed.", "when": { "command": "./news.ps1", "every_minutes": 15 } }
+	]
 }
 ```
 
 | Key | Meaning |
 | --- | --- |
+| `version` | `2` |
 | `handle` | Lowercase letters, digits and dashes; the same as the folder's name |
 | `name`, `job`, `instructions` | Who the bot is; they go into its brief (`job` is required) |
+| `role` | Optional: one line under its name in the pane |
 | `cwd` | The folder its agent and its checks run in (`~` is your home) |
 | `model` | Optional: omp's `--model` |
 | `command` | Optional: the agent command instead of `omp` (`omp --auto-approve`, `claude`, …) |
-| `enabled` | Off: no checks, no schedules. A message or your own wake still reaches it |
+| `enabled` | Off: no routine starts. A message or your own wake still reaches it |
 | `paused` | Nothing reaches it; wakes wait until it is resumed |
 | `hours` | `always`, or `office`: its checks run on weekdays from 09:00 up to 18:00, local time |
-| `checks` | Each `{command, quiet?, every_minutes}` |
-| `schedules` | Each `{spec, prompt?}` |
+| `routines` | What it starts by itself, see below |
 
-A definition that does not validate (no JSON, a wrong type, a spec that is none, a folder that does not
-exist) is listed in the block with what is wrong, and never runs. The file is read again when it changes;
-nothing needs a restart.
+A definition that does not validate (no JSON, a wrong type, a time that is none, a folder that does not
+exist) is listed in the pane with what is wrong, and never runs. The file is read again when it changes;
+nothing needs a restart. Keys the plugin does not know are kept when it writes the file.
 
-### Checks
+**Version 1 files are upgraded once, in place.** A `bot.json` without `version` (with `checks` and
+`schedules`) that validates is rewritten as version 2 the first time this version of the plugin reads it:
+each check becomes a routine with `when`, each schedule a routine with `at` and its `prompt` as `what`, in
+that order, with the ids `r1`, `r2`, …. Every other value stays as it was (a paused bot stays paused, an
+off one off), the times in `state.json` carry over, and the file as it was is kept beside it as
+`bot.v1.json`. A version 1 file that does not validate is left untouched and reported as before.
+
+### Routines
+
+A routine is one thing the bot starts by itself. It has four parts:
+
+| Key | Part | Meaning |
+| --- | --- | --- |
+| `what` | What | The instruction, in your words. Required with `at`; with `when` it may be empty (the bot then acts on what the check printed) |
+| `at` or `when` | Starts | `at`: a time, in the grammar below. `when`: `{command, quiet?, every_minutes}`, a check command that starts the bot only when it reports something. One of the two |
+| `does` | Does | `act` (the default): it does the work, within its job. `tell`: it only tells you what it found |
+| `until` | Until | Optional: the outcome that ends the routine. The bot is told at each start to stop the routine once it is reached |
+
+and `id` (letters, digits, dashes; its own within the bot) and `paused` (optional: the routine lets its
+times pass). The pane writes each as a sentence: `When \`./news.ps1\` reports something (looked at every
+15 minutes): Review what landed.` A bot makes, changes, pauses and stops its own routines with its
+`routine` tool when you ask it for work at a time or on a condition ("check the build every morning and
+tell me"); the pane's **New routine** form asks for the same four parts.
+
+#### Starting on a check
 
 Every `every_minutes` the host half runs `command` in the bot's folder, through `check.py`, in the shell
 you use there (Windows PowerShell on Windows, `sh` elsewhere), for at most 120 seconds:
 
 - it prints nothing, or what it prints matches `quiet` (a Python regular expression, case ignored): nothing
-  starts, and the block shows when it was last quiet;
+  starts, and the Routines view shows when it last ran;
 - it prints anything else: the bot is woken with what it printed (the first and last 8,000 characters of
   each stream when it is long, and less when the answer would pass 60,000 bytes);
 - it ends with a non-zero exit code or not at all: the bot is woken with the failure, once for the same
@@ -107,9 +190,9 @@ Its check (`./news.ps1`) printed:
 
 A command that always prints a line can use `quiet` instead: `"quiet": "^no new (commits|issues)"`.
 
-### Schedules
+#### Starting at a time
 
-`spec` is one of:
+`at` is one of:
 
 - `every 15 minutes`, `every minute`, `every 2 hours`, `every hour`;
 - `daily 09:00` (also `every day at 09:00`, or just `09:00`);
@@ -117,8 +200,8 @@ A command that always prints a line can use `quiet` instead: `"quiet": "^no new 
 - `workdays 09:00-18:00`: weekdays at the first time and every five hours after it;
 - a five-field cron line (`0 9 * * 1-5`, `*/10 8-18 * * mon-fri`).
 
-Times are this machine's local time. A fire wakes the bot with `prompt`, or says that the schedule fired. A
-time that passed while Tern was not running fires once when it runs again. Schedules fire whatever `hours`
+Times are this machine's local time. A fire wakes the bot with the routine's `what`. A
+time that passed while Tern was not running fires once when it runs again. Routines at a time fire whatever `hours`
 says; a bot that is off or paused lets them pass.
 
 ### Wake files
@@ -130,7 +213,7 @@ Any program wakes a bot by putting a file into `wake/` (write it under another n
 ```
 
 The bot gets `[Message from @planner] Is the release branch ready?`. The file is deleted once taken; the same
-`id` is taken once. A file that is no wake (no such bot, no text) is deleted too and named in the block; one
+`id` is taken once. A file that is no wake (no such bot, no text) is deleted too and named at the bottom of the pane; one
 that does not read as JSON gets four seconds first, in case its writer is still at it. This is how the
 `talk` plugin delivers a message to a bot.
 
@@ -147,11 +230,11 @@ Exactly one window gets each wake, and writes down what it did with it:
 Bots live on the machine their files are on: a window that shows a remote host still asks this machine's
 host half and starts agents in this machine's `Bots` session.
 
-At most two bots work at once on their own initiative (checks and schedules); the others' wakes wait their
+At most two bots work at once on their own initiative (their routines); the others' wakes wait their
 turn, oldest first. A message and your own wake never wait for that, and reach a bot that is off. Wakes
 that arrive while a bot works reach it as one message when its turn ends.
 
-### How a bot keeps its conversation
+### How a bot's agent keeps its session
 
 An omp bot's agent reports its session file; the host half keeps the path in `state.json`. When the bot's
 pane is gone at its next wake, its agent starts as `omp --resume <session file> --append-system-prompt
@@ -163,12 +246,36 @@ A bot with another `command` than omp gets the brief at the head of its first pr
 conversation each time its pane is gone. A bot whose `cwd` is your home folder starts omp with
 `--allow-home`.
 
+### The conversation with the owner
+
+Each bot has one conversation with you, kept in `chat.jsonl` and shown in the Chat view. It is not the
+agent's transcript: it holds what the two of you said to each other, and survives a new agent session.
+
+- What you write in the pane is added to it and wakes the bot as `[Message from the owner] …`.
+- The bot answers with its `tell` tool. An agent that ends a turn without calling `tell` still answers: the
+  last message of that turn is taken as what it said (read from the agent by the window that shows the
+  pane, so it needs a Tern window that shows the Bots pane or the bot's pane).
+- The bot asks with its `ask` tool, with up to nine choices, and ends its turn. The question waits under
+  Needs you and in the conversation. Your answer (a choice, or what you write while the question is open)
+  wakes it with `[Answer from the owner] You asked: … The owner answers: …`.
+- A wake from a routine or from another agent leaves a marker in the conversation, and a routine that was
+  made, changed, paused or stopped a line saying by whom.
+
+An entry is `{"at": <epoch seconds>, "kind": …, "text": …}` with `kind` one of `owner`, `bot` (`via`:
+`tell` or `turn`), `ask` (`id`, `choices`), `answer` (`ask`: the question's id), `wake` (`trigger`: `check`,
+`schedule` or `message`; `from`), `routine` (`op`, `by`). `activity.jsonl` has `{"at", "kind", "text",
+"detail"?}` lines. Only the host half writes the two files: the tools leave a note in `told/` and the host
+half takes it in, so a line is never half one writer's and half another's.
+
 ## The tools
 
-`bots_mcp.py` serves three tools over MCP (server `bots`, registered from `agents.json`):
+`bots_mcp.py` serves six tools over MCP (server `bots`, registered from `agents.json`):
 
 | Tool | Does |
 | --- | --- |
+| `tell` | `{text}`: says something to the owner in the bot's conversation (Markdown) |
+| `ask` | `{question, choices?}`: puts a question to the owner; the answer wakes the bot |
+| `routine` | `op list` (the default), `op add {routine}`, `op change {id, routine}` (only what changes), `op pause {id}`, `op resume {id}`, `op stop {id}`; a routine is `{what, at \| when: {command, every_minutes, quiet?}, does?, until?}` |
 | `lesson` | `op add {text}` remembers what you taught the bot, `op list`, `op remove {id}` |
 | `skill_save` | Saves how a job was done as a recipe `{name, description, steps}` |
 | `skill_used` | Counts one use of a recipe and whether it worked `{name, worked}` |
@@ -176,30 +283,42 @@ conversation each time its pane is gone. A bot whose `cwd` is your home folder s
 The calling bot is the one whose pane runs the call (`TERN_PANE`). An agent that is no bot must name the
 bot with `bot`, and is refused when it names none.
 
+`routine` changes go through the host half, which validates them with the same grammar as the file and
+writes `bot.json`: the tool puts `requests/<id>.json` and waits up to 20 seconds for `answers/<id>.json`.
+With Tern not running it says so and changes nothing.
+
 ## Limits
 
-- **A wake needs an open Tern window.** With none open, checks and schedules still run in the session
-  daemon, and their wakes wait in `state.json`: one per check and one per schedule (a newer result replaces
-  the one that waits), and the newest 20 messages per bot. The block and the status segment say
+- **A wake needs an open Tern window.** With none open, routines still run in the session daemon, and
+  their wakes wait in `state.json`: one per routine (a newer result replaces the one that waits), and the
+  newest 20 messages per bot. The pane and the status segment say
   `waiting for a window`. The first window that opens delivers them.
 - A window that took a wake and never answered (it closed, or was reloaded at that moment) loses it after
   30 seconds, and the wake goes out again. A wake is not delivered twice: the window records the delivery in
   the same step that makes it.
 - When a bot's agent cannot be started, or exits right after it started (before any window saw it work),
-  its wakes are held and the bot shows `needs you` with the reason; waking it, resuming it or changing its
-  definition lets them go again.
+  its wakes are held and the bot is listed under Needs you with the reason; **Retry** there, waking it,
+  resuming it or changing its definition lets them go again.
 - A bot's pane belongs to the window that shows it. While that window is closed and the pane lives on, the
-  bot's wakes wait; after two minutes it shows `needs you`: "Its pane is in a Tern window that is not open."
+  bot's wakes wait; after two minutes it is listed under Needs you: "Its pane is in a Tern window that is not
+  open."
   Open that window, or close the pane (the next wake then starts the agent anew).
 - Starting an agent shows the `Bots` session for a moment before Tern returns to where you were.
-- Approval belongs to the agent: a bot whose agent asks before it acts shows `needs you` until you answer in
-  its pane. Give it `"command": "omp --auto-approve"` to let it act alone.
-- A `workdays` spec from Vidar ended in a time zone name; it is accepted and ignored: times are local.
+- Approval belongs to the agent: a bot whose agent asks before it acts is listed under Needs you until you
+  answer in its pane (**Open its pane**). Give it `"command": "omp --auto-approve"` to let it act alone.
+- A `workdays` time from Vidar ended in a time zone name; it is accepted and ignored: times are local.
 - `python` must be on Tern's `PATH` (`python3` outside Windows), or set `TERN_BOTS_PYTHON`.
 - Tern's plugin API cannot rename files, so `state.json` and `bots.json` are written in place: a program
   that reads one and finds no valid JSON should read it again.
 
 ## Development
+
+```sh
+lune run scripts/check.luau bots     # types, the lune tests, the Python tests
+lune run scripts/scenes.luau bots    # the pane in a headless Tern, over tests/fixture
+```
+
+or one by one:
 
 ```sh
 luau-lsp analyze --platform=standard --definitions=@tern=tern.d.luau bots/host.luau bots/window.luau bots/lib/*.luau
@@ -208,5 +327,14 @@ python -B -m unittest discover -s bots/tests
 ```
 
 `lib/cron.luau` (the timing grammar), `lib/crew.luau` (the rules: which check is due, which wake goes out),
-`lib/def.luau` (the definition) and `lib/text.luau` (every word a bot reads) use no Tern API. The rules,
-the grammar and the wording are ported from Vidar (Apache-2.0).
+`lib/def.luau` (the definition and its upgrade), `lib/routine.luau` (a routine as a sentence and as a
+form), `lib/log.luau` (the conversation and activity files), `lib/text.luau` (every word a bot reads),
+`lib/edit.luau` and `lib/form.luau` (text fields and forms driven from a block's keys) and `lib/page.luau`
+(the whole pane as a view of what the host half knows) use no Tern API. The rules, the grammar and the
+wording of the wakes are ported from Vidar (Apache-2.0).
+
+**`TERN_BOTS_SEED`** names a folder (relative to the plugin's folder, or absolute) whose content is copied
+into the plugin's data folder when that folder has no bots yet; in the copied files `{{now-90}}` becomes
+the time 90 seconds ago in epoch seconds and `{{iso-90}}` the same as a UTC time. While the variable is
+set the plugin only shows: it hands no wake to a window and runs no check command, so the made-up bots of
+`tests/fixture` never start an agent. The scenarios in `tests/*.txt` run over it (`tests/smoke.json`).

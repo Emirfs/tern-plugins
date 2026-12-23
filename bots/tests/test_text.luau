@@ -92,10 +92,24 @@ check.same(order, sorted, "keys are written in the order a person reads them, th
 check.truthy(string.find(written, '"checks": []', 1, true), "an empty list stays a list")
 check.truthy(string.find(written, '{\n\t\t\t"spec": "daily 09:00",\n\t\t\t"prompt":', 1, true), "a schedule says when before what")
 
--- The template "Bots: new bot" writes is a valid definition, off until it has a real job.
-local template = Def.template("site-watch", "Site watch", "~/sites")
-local valid, problem = Def.validate(serde.decode("json", Def.encode(template)), "site-watch", function(): string?
-	return nil
-end)
-check.eq(problem, nil, "the template validates")
-check.eq(valid and valid.enabled, false, "and is off")
+-- What a new bot's file holds is a valid definition, whichever starting point it comes from.
+for _, start in Def.STARTS do
+	local routine: { [string]: any }? = if start.routine then table.clone(start.routine) else nil
+	if routine and routine.when then
+		routine.when = { command = "./news.sh", every_minutes = 15 }
+	end
+	local template = Def.template({
+		handle = "site-watch",
+		name = "Site watch",
+		role = start.role,
+		job = if start.job ~= "" then start.job else "Watch the site.",
+		cwd = "~/sites",
+		routine = routine,
+	})
+	local valid, problem = Def.validate(serde.decode("json", Def.encode(template)), "site-watch", function(): string?
+		return nil
+	end)
+	check.eq(problem, nil, `the bot made from "{start.label}" validates`)
+	check.eq(valid and valid.enabled, true, "and is on")
+	check.eq(valid and #valid.routines, if start.routine then 1 else 0, "with the routine its starting point brings")
+end

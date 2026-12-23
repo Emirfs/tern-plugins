@@ -43,9 +43,13 @@ export type Wake = {
 	at: number,
 	-- Someone asked: it goes to a bot that is off and does not wait for a free turn.
 	forced: boolean,
+	-- The routine that made it, by id.
+	routine: string?,
 }
 
 export type CheckState = {
+	-- Its routine's id (a state from before routines had ids has none until the next sync).
+	id: string?,
 	command: string,
 	next: number,
 	-- Its last run, what it printed then, and the failure text while the last run failed.
@@ -57,9 +61,25 @@ export type CheckState = {
 	now: boolean?,
 }
 
-export type ScheduleState = { spec: string, next: number?, last: number? }
+export type ScheduleState = { id: string?, spec: string, next: number?, last: number? }
 
 export type Delivery = { id: string, window: string, at: number, forced: boolean, wakes: { Wake } }
+
+-- The delivered wake an agent still works on: `started` when the delivery started the agent, `wakes` until
+-- the agent was seen working (an agent that exits before that gets them back), `told` once the bot said
+-- something to the owner in it.
+export type Turn = {
+	at: number,
+	trigger: string,
+	forced: boolean,
+	seen: boolean,
+	started: boolean?,
+	wakes: { Wake }?,
+	told: boolean?,
+}
+
+-- One step of what an agent does right now, as a window read it from its transcript.
+export type Step = { title: string, target: string? }
 
 export type BotState = {
 	checks: { CheckState },
@@ -70,13 +90,15 @@ export type BotState = {
 	pending: { Wake },
 	-- Wakes a window took and has not answered for yet.
 	out: Delivery?,
-	-- The delivered wake its agent still works on: `started` when the delivery started the agent, `wakes`
-	-- until the agent was seen working (an agent that exits before that gets them back).
-	turn: { at: number, trigger: string, forced: boolean, seen: boolean, started: boolean?, wakes: { Wake }? }?,
+	turn: Turn?,
+	-- The last steps of its agent's turn, while it works and a pane shows its conversation.
+	tail: { Step }?,
 	-- Its last delivered wake and what triggered it.
 	wake: { at: number, trigger: string }?,
 	pane: number?,
 	session: string?,
+	-- The model its agent last reported.
+	model: string?,
 	-- Its agent's state as a window last saw it.
 	agent: string?,
 	-- Why its wakes are held until the owner looks.
@@ -105,7 +127,9 @@ export type State = {
 	},
 }
 
-export type AgentSeen = { pane: number, state: string, session: string? }
+export type AgentSeen = { pane: number, state: string, session: string?, last: string?, tail: { Step }?, model: string? }
+-- A turn that ended: `done` with the agent idle again (and its last words), `gone` with its agent or pane.
+export type TurnEnd = { handle: string, kind: "done" | "gone", turn: Turn, last: string? }
 export type Job = {
 	id: string,
 	handle: string,
@@ -185,35 +209,56 @@ end
 function Crew.sync(state: State, bot: Bot, now: number, clock: Clock)
 	local bs = Crew.of(state, bot.handle)
 	bs.error = nil
+	-- What is stored for a routine: under its id, else (a state from before ids) in its place.
+	local function stored(list: { any }, id: string, at: number): (any, number?)
+		for i, item in list do
+			if item.id == id then
+				return item, i
+			end
+		end
+		local item = list[at]
+		if item and item.id == nil then
+			return item, at
+		end
+		return nil, nil
+	end
+	local checks: { CheckState } = {}
+	local checking = bs.checking
+	bs.checking = nil
 	for i, check in bot.checks do
 		local every = check.every_minutes * 60
-		local cs = bs.checks[i]
-		if not cs or cs.command ~= check.command then
-			bs.checks[i] = { command = check.command, next = now + every }
-			-- A run of the old command still out answers for nothing.
-			if bs.checking and bs.checking.index == i then
-				bs.checking = nil
+		local cs, was = stored(bs.checks, check.id, i)
+		if cs and cs.command == check.command then
+			cs.id = check.id
+			if cs.next > now + every then
+				cs.next = now + every
 			end
-		elseif cs.next > now + every then
-			cs.next = now + every
+			-- A run still out answers for its place: one that moved answers for nothing.
+			if checking and checking.index == was and was == i then
+				bs.checking = checking
+			end
+			checks[i] = cs
+		else
+			checks[i] = { id = check.id, command = check.command, next = now + every }
 		end
 	end
-	for i = #bs.checks, #bot.checks + 1, -1 do
-		table.remove(bs.checks, i)
-	end
-	if bs.checking and bs.checking.index > #bot.checks then
-		bs.checking = nil
-	end
+	bs.checks = checks
+	local schedules: { ScheduleState } = {}
 	for i, schedule in bot.schedules do
-		local ss = bs.schedules[i]
-		if not ss or ss.spec ~= schedule.spec then
+		local ss = stored(bs.schedules, schedule.id, i)
+		if ss and ss.spec == schedule.spec then
+			ss.id = schedule.id
+			if ss.next == nil then
+				local spec = Cron.parse(schedule.spec)
+				ss.next = spec and Cron.next_fire(spec, now, clock)
+			end
+			schedules[i] = ss
+		else
 			local spec = Cron.parse(schedule.spec)
-			bs.schedules[i] = { spec = schedule.spec, next = spec and Cron.next_fire(spec, now, clock) }
+			schedules[i] = { id = schedule.id, spec = schedule.spec, next = spec and Cron.next_fire(spec, now, clock) }
 		end
 	end
-	for i = #bs.schedules, #bot.schedules + 1, -1 do
-		table.remove(bs.schedules, i)
-	end
+	bs.schedules = schedules
 end
 
 -- Whether the bot acts on its own now.
@@ -295,6 +340,38 @@ function Crew.run_now(state: State, bot: Bot, now: number)
 	end
 end
 
+--- The owner asked for one routine now, whatever the bot's hours and switches say: its check runs at the
+--- next tick, or its wake goes out as one the owner asked for. False when the bot has no such routine.
+function Crew.run_routine(state: State, bot: Bot, id: string, now: number): boolean
+	local bs = Crew.of(state, bot.handle)
+	for i, check in bot.checks do
+		local cs = bs.checks[i]
+		if check.id == id and cs then
+			cs.next = now
+			cs.now = true
+			return true
+		end
+	end
+	for i, schedule in bot.schedules do
+		if schedule.id == id then
+			local ss = bs.schedules[i]
+			if ss then
+				ss.last = now
+			end
+			Crew.add(state, bot.handle, {
+				key = `schedule:{i}`,
+				trigger = "schedule",
+				text = Text.schedule_wake(schedule.spec, schedule.prompt, bot.routines[schedule.routine]),
+				at = now,
+				forced = true,
+				routine = id,
+			})
+			return true
+		end
+	end
+	return false
+end
+
 --- The check to start now, if one is due and nothing holds it back; marks it running. Never two checks of
 --- one bot at once, none outside its hours or while it is off or paused, and none while its last wake still
 --- waits or works: a command that remembers what it reported must not report into nothing.
@@ -314,10 +391,13 @@ function Crew.next_check(state: State, bot: Bot, now: number, clock: Clock): num
 	for i, cs in bs.checks do
 		local check = bot.checks[i]
 		if check and cs.next <= now then
-			if cs.now or (free and not opens) then
+			if cs.now or (free and not opens and not check.paused) then
 				bs.checking = { index = i, at = now }
 				cs.next = now + check.every_minutes * 60
 				return i
+			elseif check.paused then
+				-- A paused routine lets its turn pass.
+				cs.next = now + check.every_minutes * 60
 			elseif free and opens then
 				-- Due outside its hours: it runs when they begin.
 				cs.next = opens
@@ -361,9 +441,10 @@ function Crew.check_done(state: State, bot: Bot, index: number, result: CheckRes
 	Crew.add(state, bot.handle, {
 		key = `check:{index}`,
 		trigger = "check",
-		text = Text.check_wake(check.command, result.text),
+		text = Text.check_wake(check.command, result.text, bot.routines[check.routine]),
 		at = now,
 		forced = asked,
+		routine = check.id,
 	})
 end
 
@@ -384,14 +465,15 @@ function Crew.fire(state: State, bot: Bot, now: number, clock: Clock)
 		if schedule and ss.next and ss.next <= now then
 			local spec = Cron.parse(ss.spec)
 			ss.next = spec and Cron.next_fire(spec, now, clock)
-			if on(state, bot) then
+			if on(state, bot) and not schedule.paused then
 				ss.last = now
 				Crew.add(state, bot.handle, {
 					key = `schedule:{i}`,
 					trigger = "schedule",
-					text = Text.schedule_wake(schedule.spec, schedule.prompt),
+					text = Text.schedule_wake(schedule.spec, schedule.prompt, bot.routines[schedule.routine]),
 					at = now,
 					forced = false,
+					routine = schedule.id,
 				})
 			end
 		end
@@ -419,14 +501,24 @@ end
 
 --- Takes in what window `window` sees of the agents and which panes the host still has: a bot whose pane is
 --- gone has none, a turn ends when its agent is idle again, and the window that lists a bot's pane is the
---- one that delivers into it.
-function Crew.observe(state: State, window: string, agents: { AgentSeen }, alive: { [number]: boolean }, now: number)
+--- one that delivers into it. Returns the turns that ended.
+function Crew.observe(
+	state: State,
+	window: string,
+	agents: { AgentSeen },
+	alive: { [number]: boolean },
+	now: number
+): { TurnEnd }
 	local by_pane: { [number]: AgentSeen } = {}
 	for _, agent in agents do
 		by_pane[agent.pane] = agent
 	end
 	local live = state.live
+	local ended: { TurnEnd } = {}
 	for handle, bs in state.bots do
+		local had = bs.turn
+		local kind: "done" | "gone" = "gone"
+		local last: string? = nil
 		if bs.pane and not alive[bs.pane] and not (bs.turn and now - bs.turn.at < Crew.NEW_PANE_S) then
 			bs.pane, bs.agent = nil, nil
 			live.paneWindow[handle] = nil
@@ -439,14 +531,21 @@ function Crew.observe(state: State, window: string, agents: { AgentSeen }, alive
 			if agent.session and agent.session ~= "" then
 				bs.session = agent.session
 			end
+			if agent.model and agent.model ~= "" then
+				bs.model = agent.model
+			end
 			local turn = bs.turn
 			if turn then
 				if agent.state == "working" or agent.state == "waiting_input" then
 					turn.seen, turn.wakes = true, nil
+					if agent.tail then
+						bs.tail = agent.tail
+					end
 				elseif agent.state == "exited" then
 					agent_gone(bs, now)
 				elseif turn.seen or now - turn.at > Crew.GRACE_S then
 					bs.turn = nil
+					kind, last = "done", agent.last
 				end
 			end
 		else
@@ -458,6 +557,24 @@ function Crew.observe(state: State, window: string, agents: { AgentSeen }, alive
 				bs.agent, bs.turn = nil, nil
 			end
 		end
+		if not bs.turn then
+			bs.tail = nil
+			if had then
+				table.insert(ended, { handle = handle, kind = kind, turn = had, last = last })
+			end
+		end
+	end
+	table.sort(ended, function(a: TurnEnd, b: TurnEnd): boolean
+		return a.handle < b.handle
+	end)
+	return ended
+end
+
+--- The bot said something to the owner: its turn, if one runs, needs no last words taken from its agent.
+function Crew.told(state: State, handle: string)
+	local turn = Crew.of(state, handle).turn
+	if turn then
+		turn.told = true
 	end
 end
 

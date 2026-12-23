@@ -1,0 +1,3 @@
+{"at": {{now-7200}}, "kind": "wake", "trigger": "check", "text": "When `git fetch -q && git log --oneline HEAD..origin/main` reports something (looked at every 15 minutes): Review the new commits."}
+{"at": {{now-6900}}, "kind": "bot", "via": "tell", "text": "Two commits landed. `3f2a1c9` *Fix the parser for empty frames* is fine. `8d07e41` *Raise the OTA chunk size* doubles the chunk without touching the watchdog timeout: on a slow link the update will reset the box. I opened PR 214 with the timeout raised to match."}
+{"at": {{now-270}}, "kind": "owner", "text": "Does 8d07e41 also change the bootloader's buffer? Check before I merge your PR."}

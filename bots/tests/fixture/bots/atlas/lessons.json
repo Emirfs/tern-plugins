@@ -1,0 +1,10 @@
+{
+	"v": 1,
+	"lessons": [
+		{ "id": "4c1d07aa", "text": "The morning brief has two parts, Needs you today and Can wait. Nothing else.", "at": "{{iso-1900800}}" },
+		{ "id": "9be2f310", "text": "Never close a Jira card yourself. Say that it can be closed and why.", "at": "{{iso-1209600}}" },
+		{ "id": "71aa5c02", "text": "A box that was silent for less than 15 minutes and came back by itself goes under Can wait.", "at": "{{iso-604800}}" },
+		{ "id": "d03f9e5b", "text": "Name a pull request by its number and its title, never by its number alone.", "at": "{{iso-72000}}" },
+		{ "id": "2e8840c7", "text": "When a check command fails because a tool is not signed in, tell me once and do not try again until I answer.", "at": "{{iso-21600}}" }
+	]
+}

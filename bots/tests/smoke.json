@@ -1,0 +1,5 @@
+{
+	"env": {
+		"TERN_BOTS_SEED": "tests/fixture"
+	}
+}

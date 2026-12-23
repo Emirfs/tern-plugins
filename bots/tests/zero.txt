@@ -1,0 +1,42 @@
+# The pane with no bots at all. Every bot of the fixture is deleted through the pane (Delete in the More menu,
+# which asks first); what is left says what a bot is and offers the starting points.
+size 1200 760
+plugins run plugin.bots.open
+zoom
+plugins expect "@atlas"
+click ".sf-menu-trigger"
+click ".sf-menu-item.danger"
+expect-node ".sf-dock .sf-card"
+wait 400
+shot delete
+key Enter
+plugins expect "@beacon"
+click ".sf-menu-trigger"
+click ".sf-menu-item.danger"
+expect-node ".sf-dock .sf-card"
+key Enter
+plugins expect "@ledger"
+click ".sf-menu-trigger"
+click ".sf-menu-item.danger"
+expect-node ".sf-dock .sf-card"
+key Enter
+plugins expect "@relay"
+click ".sf-menu-trigger"
+click ".sf-menu-item.danger"
+expect-node ".sf-dock .sf-card"
+key Enter
+plugins expect "@scout"
+click ".sf-menu-trigger"
+click ".sf-menu-item.danger"
+expect-node ".sf-dock .sf-card"
+key Enter
+plugins expect "@tally"
+click ".sf-menu-trigger"
+click ".sf-menu-item.danger"
+expect-node ".sf-dock .sf-card"
+key Enter
+plugins expect "No bots yet"
+# The three starting points for a first bot.
+plugins expect "A bot is a teammate with a job"
+wait 400
+shot none

@@ -88,7 +88,8 @@ local function finish_turn(h: stub.Host, pane: number)
 end
 
 local function view_text(h: stub.Host, pane: any): string
-	return stub.text(h.blocks.crew.view(pane, h.cx).main)
+	local view = h.blocks.crew.view(pane, h.cx)
+	return stub.text({ view.main, view.dock, view.layer })
 end
 
 local function key(name: string): any
@@ -196,7 +197,7 @@ do
 
 	local pane = h.blocks.crew.init(h.cx, {}, nil)
 	local text = view_text(h, pane)
-	for _, word in { "outside hours", "paused", "off" } do
+	for _, word in { "outside its hours", "Paused", "Off" } do
 		check.truthy(string.find(text, word, 1, true), `the block says "{word}"`)
 	end
 
@@ -238,7 +239,7 @@ do
 	check.eq(#poll(h, "a"), 0, "the third bot's own wake waits while two work")
 	check.eq(#poll(h, "b"), 0, "in every window")
 	local pane = h.blocks.crew.init(h.cx, {}, nil)
-	check.truthy(string.find(view_text(h, pane), "waiting its turn", 1, true), "and the block says it waits its turn")
+	check.truthy(string.find(view_text(h, pane), "Waiting its turn", 1, true), "and the block says it waits its turn")
 
 	-- A fourth bot that is off, and a message for it: asking it is using it.
 	put_bot(world, "dora", { enabled = false })
@@ -325,7 +326,10 @@ do
 	took(world, third[1], "failed")
 	check.eq(#poll(h, "b"), 0, "a wake that could not be delivered is held")
 	local pane = h.blocks.crew.init(h.cx, {}, nil)
-	check.truthy(string.find(view_text(h, pane), "needs you", 1, true), "and the bot needs the owner")
+	local held = view_text(h, pane)
+	check.truthy(string.find(held, "Needs you", 1, true), "and the bot needs the owner")
+	check.truthy(string.find(held, "could not start", 1, true), "the pane says that it could not start")
+	check.truthy(string.find(held, "The wake could not be delivered.", 1, true), "and why")
 	h.send({ op = "wake", handle = "solo", text = "Try again" })
 	check.eq(#poll(h, "b"), 1, "the owner's wake lets it go again")
 end
@@ -566,7 +570,7 @@ do
 
 	local text = view_text(h, h.blocks.crew.init(h.cx, {}, { selected = "vague" }))
 	check.truthy(string.find(text, "checks[1].every_minutes must be a whole number of minutes", 1, true), "the block shows what is wrong")
-	check.truthy(string.find(text, "needs you", 1, true), "and that the bot needs its owner")
+	check.truthy(string.find(text, "Needs fixing", 1, true), "and that the bot needs fixing")
 	local listed = h.send({ op = "bots" }).bots
 	local by_handle = {}
 	for _, row in listed do
@@ -599,7 +603,7 @@ do
 	check.eq(#h.procs, before, "and its check does not run again")
 	for _, row in h.send({ op = "bots" }).bots do
 		if row.handle == "sound" then
-			check.truthy(string.find(row.problem, "checks[1].quiet", 1, true), "the bot shows the pattern's problem")
+			check.truthy(string.find(row.problem, "routines[1].when.quiet", 1, true), "the bot shows the pattern's problem")
 		end
 	end
 end
@@ -630,7 +634,7 @@ do
 	)
 
 	-- The block lists them, and removes a lesson.
-	local pane = h.blocks.crew.init(h.cx, {}, nil)
+	local pane = h.blocks.crew.init(h.cx, {}, { tab = "memory" })
 	check.truthy(string.find(view_text(h, pane), "Lesson number 27.", 1, true), "the block shows the lessons")
 	h.blocks.crew.event(pane, { ev = "action", act = "forget", value = "l27" }, h.cx)
 	check.eq(string.find(view_text(h, pane), "Lesson number 27.", 1, true), nil, "a removed lesson is gone from the block")
@@ -707,10 +711,10 @@ do
 	local def = serde.decode("json", written)
 	check.eq(def.paused, true, "p pauses the selected bot in its definition file")
 	check.eq(def.note, "kept by the owner", "what the owner added to the file stays")
-	check.truthy(string.find(written, '^{\n\t"handle": "clerk",\n\t"name": "Clerk",'), "the file keeps its readable order")
-	check.truthy(string.find(view_text(h, pane), "paused", 1, true), "the block shows it paused")
-	crew.event(pane, { ev = "action", act = "resume", item = "clerk" }, h.cx)
-	check.eq(serde.decode("json", world.files["/data/bots/clerk/bot.json"]).paused, false, "the row menu resumes it")
+	check.truthy(string.find(written, '^{\n\t"version": 2,\n\t"handle": "clerk",\n\t"name": "Clerk",'), "the file keeps its readable order")
+	check.truthy(string.find(view_text(h, pane), "Paused", 1, true), "the block shows it paused")
+	crew.key(pane, key("p"), h.cx)
+	check.eq(serde.decode("json", world.files["/data/bots/clerk/bot.json"]).paused, false, "p again resumes it")
 	crew.key(pane, key("o"), h.cx)
 	check.eq(serde.decode("json", world.files["/data/bots/clerk/bot.json"]).enabled, false, "o turns it off")
 
@@ -721,26 +725,15 @@ do
 	check.truthy(string.find(poll(h, "a")[1].text, "seen on request", 1, true), "and what it finds wakes the bot")
 
 	crew.key(pane, key("w"), h.cx)
+	local waiting = h.state().bots.clerk.pending
+	check.truthy(string.find(waiting[#waiting].text, "[Message from the owner] Look over your job now", 1, true), "w wakes it without more words")
 	crew.key(pane, key("e"), h.cx)
 	crew.key(pane, key("f"), h.cx)
-	check.same(h.opened, { "tern-bots:wake/clerk", "/data/bots/clerk/bot.json", "/work" }, "w, e and f open the wake prompt, the definition and the folder")
+	check.same(h.opened, { "/data/bots/clerk/bot.json", "/work" }, "e and f open the definition and the folder")
 	crew.key(pane, key("g"), h.cx)
 	check.truthy(string.find(h.toasts[1], "has no pane yet", 1, true), "g says so when the bot has no pane")
-	crew.key(pane, key("j"), h.cx)
-	check.eq(pane.selected, "second", "j moves to the next bot")
+	crew.key(pane, key("down"), h.cx)
+	check.eq(pane.selected, "second", "down moves to the next bot")
 	check.eq(crew.key(pane, key("z"), h.cx), false, "a key the block does not use changes nothing")
 end
 
--- "Bots: new bot" writes a definition that validates, and refuses a handle that is taken.
-do
-	local world = stub.world()
-	world.dirs["/work/site"] = true
-	local h = stub.host(ROOT, world)
-	local answer = h.send({ op = "new", handle = "site-watch", name = "Site watch", cwd = "/work/site" })
-	check.eq(answer.path, "/data/bots/site-watch/bot.json", "the new definition's path comes back")
-	local row = h.send({ op = "bots" }).bots[1]
-	check.eq(row.state, "off", "a new bot is off until its owner has given it a job")
-	check.eq(row.problem, nil, "and its definition is valid")
-	check.truthy(h.send({ op = "new", handle = "site-watch", name = "Again", cwd = "/work/site" }).error, "a taken handle is refused")
-	check.truthy(h.send({ op = "new", handle = "Site Watch", name = "x", cwd = "/work/site" }).error, "so is a handle that is none")
-end
