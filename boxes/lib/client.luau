@@ -79,7 +79,13 @@ function Client.new(deps: Deps): Client
 	local function join(...: string): string
 		return table.concat({ ... }, sep)
 	end
+	-- `BOXES_HELPER` names another program to run in the helper's place (a path, relative to the plugin's
+	-- folder unless absolute): the fake daemon of the tests.
 	local cli = join(deps.dir, "helper", "cli.ts")
+	local other = deps.getenv("BOXES_HELPER")
+	if other and other ~= "" then
+		cli = if string.find(other, "^%a:[/\\]") or string.find(other, "^[/\\]") then other else join(deps.dir, other)
+	end
 
 	local self = {} :: Client
 	-- The daemon's address once `ensure` said it is healthy.

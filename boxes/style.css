@@ -1,0 +1,92 @@
+/* The board's figure in the Status view: a lamp, the ESP32, the wire to what is behind it, the signal's
+   bars. Everything else on the page is drawn by Tern's kinds; colours come from the theme's tokens. */
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-board {
+	display: flex;
+	align-items: center;
+	flex: none;
+	padding: 12px 14px;
+	border-radius: 10px;
+	background: var(--fill-1);
+	box-shadow: inset 0 0 0 1px var(--l2);
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-board.off {
+	opacity: 0.6;
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-lamp {
+	width: 8px;
+	height: 8px;
+	margin-right: 12px;
+	border-radius: 50%;
+	background: var(--tc, var(--t4));
+	box-shadow: 0 0 0 3px var(--fill-2);
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-chip {
+	padding: 6px 10px;
+	border-radius: 6px;
+	background: var(--bg-4);
+	box-shadow: inset 0 0 0 1px var(--l3);
+	color: var(--t1);
+	font-size: 12px;
+	font-weight: 550;
+	white-space: nowrap;
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-chip.dim {
+	background: transparent;
+	box-shadow: inset 0 0 0 1px var(--l2);
+	color: var(--t3);
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-wire {
+	width: 28px;
+	height: 2px;
+	background: var(--l4);
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-wire.dead {
+	background: repeating-linear-gradient(90deg, var(--tc) 0 4px, transparent 4px 8px);
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-bars {
+	display: flex;
+	align-items: flex-end;
+	gap: 2px;
+	height: 14px;
+	margin-left: 14px;
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-bar {
+	width: 3px;
+	border-radius: 1px;
+	background: var(--l3);
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-bar.on {
+	background: var(--t2);
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-bar:nth-child(1) {
+	height: 5px;
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-bar:nth-child(2) {
+	height: 8px;
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-bar:nth-child(3) {
+	height: 11px;
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .bx-bar:nth-child(4) {
+	height: 14px;
+}
+
+/* The wire in the Control view reads as what it is: lines off a serial link, in the terminal's face. */
+.sf-main[data-surface='plugin.boxes.panel'] [data-role='boxes.wire'] .sf-text {
+	font-family: var(--tv-font, var(--mono));
+	font-size: 12.5px;
+}

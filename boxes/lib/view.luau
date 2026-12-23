@@ -44,51 +44,9 @@ export type State = {
 	devices: { Device },
 }
 
-export type Row = {
-	id: string,
-	online: boolean,
-	label: string,
-	board: string,
-	firmware: string,
-	signal: string,
-	-- The signal is weak enough to explain trouble.
-	weak: boolean,
-	seen: string,
-	faults: string,
-	job: string,
-	job_state: string?,
-}
 export type Fact = { string }
 export type Status = { text: string, tone: string? }
-
--- The actions of a box, named as the row menu shows them ("read-status" reads "Read status").
-export type Action = {
-	id: string,
-	key: string,
-	label: string,
-	-- It talks to the board, so the box must be online.
-	board: boolean,
-}
-
-View.ACTIONS = {
-	{ id = "read-status", key = "s", label = "Status", board = true },
-	{ id = "send-command", key = "c", label = "Command", board = true },
-	{ id = "show-text-on-display", key = "d", label = "Display", board = true },
-	{ id = "list-wifi", key = "w", label = "Wi-Fi", board = true },
-	{ id = "scan-wifi", key = "W", label = "Scan", board = true },
-	{ id = "use-wifi-network", key = "u", label = "Use network", board = true },
-	{ id = "forget-wifi-network", key = "U", label = "Forget network", board = true },
-	{ id = "take-photo", key = "p", label = "Photo", board = true },
-	{ id = "update-firmware", key = "f", label = "Firmware", board = true },
-	{ id = "cancel-firmware-update", key = "x", label = "Cancel update", board = false },
-	{ id = "rename", key = "n", label = "Rename", board = false },
-	{ id = "set-aliases", key = "a", label = "Aliases", board = false },
-	{ id = "set-board", key = "b", label = "Board", board = false },
-	{ id = "open-home-folder", key = "o", label = "Home", board = false },
-	{ id = "copy-id", key = "y", label = "Copy id", board = false },
-	{ id = "more-events", key = "e", label = "More events", board = false },
-	{ id = "remove-box", key = "delete", label = "Remove", board = false },
-} :: { Action }
+export type Part = { text: string, tone: string }
 
 View.BOARDS = { "lg", "mhi", "toshiba", "rf", "arm" }
 
@@ -260,29 +218,6 @@ function View.job_text(job: Job): string
 	return `{what} installed`
 end
 
---- One table row per box, in the state's order (by label).
-function View.rows(state: State, now: number): { Row }
-	local rows: { Row } = {}
-	for _, device in state.devices do
-		local info: { [string]: any } = device.info or {}
-		local rssi = info.rssi
-		table.insert(rows, {
-			id = device.id,
-			online = device.online,
-			label = device.label,
-			board = device.board or "",
-			firmware = text_of(info.firmware) or "",
-			signal = if device.online and type(rssi) == "number" then `{rssi} dBm` else "",
-			weak = device.online and type(rssi) == "number" and rssi < -80,
-			seen = View.ago(device.lastSeen, now),
-			faults = View.fault_summary(device),
-			job = if device.job then View.job_text(device.job) else "",
-			job_state = if device.job then device.job.state else nil,
-		})
-	end
-	return rows
-end
-
 --- The box named `name`: by id, then label, then alias, ignoring case. Nil when none or several match.
 function View.find(state: State?, name: string?): Device?
 	if not state or not name or name == "" then
@@ -308,58 +243,6 @@ function View.find(state: State?, name: string?): Device?
 		end
 	end
 	return found
-end
-
----------------------------------------------------------------------------
--- What a box allows now
-
-local ACTION: { [string]: Action } = {}
-for _, action in View.ACTIONS do
-	ACTION[action.id] = action
-end
-
-function View.action(id: string): Action?
-	return ACTION[id]
-end
-
---- Why `action` cannot run on `device` now, in one sentence for the pane; nil when it can.
-function View.refusal(device: Device, action: string, now: number): string?
-	local a = ACTION[action]
-	if not a then
-		return `"{action}" is not an action of a box.`
-	end
-	local running = device.job ~= nil and device.job.state == "running"
-	if action == "cancel-firmware-update" then
-		return if running then nil else `No firmware update is running on {device.label}.`
-	end
-	if a.board and not device.online then
-		local since = if device.lastSeen
-			then `offline since {View.clock(device.lastSeen, now)} ({View.ago(device.lastSeen, now)})`
-			else "offline and was never seen"
-		return `{device.label} is {since}: "{a.label}" needs the board.`
-	end
-	if action == "update-firmware" and running then
-		return `{device.label} is already updating ({View.job_text(device.job :: Job)}).`
-	end
-	if action == "take-photo" and device.board ~= nil and device.board ~= "arm" then
-		return `{device.label} is a {device.board} box: only the arm box has a camera.`
-	end
-	if action == "show-text-on-display" and device.board == "arm" then
-		return `{device.label} is the arm box: it has no display.`
-	end
-	if action == "open-home-folder" and not device.home then
-		return `{device.label} has no home folder yet.`
-	end
-	return nil
-end
-
---- Which actions the box allows now: action id → true.
-function View.allowed(device: Device, now: number): { [string]: boolean }
-	local out: { [string]: boolean } = {}
-	for _, action in View.ACTIONS do
-		out[action.id] = View.refusal(device, action.id, now) == nil
-	end
-	return out
 end
 
 ---------------------------------------------------------------------------
@@ -409,61 +292,6 @@ function View.pairs_of(record: any): { Fact }
 	return out
 end
 
---- The facts of a box: firmware, Wi-Fi, address, uptime, boots and reset reasons, and where it lives.
-function View.facts(device: Device, now: number): { Fact }
-	local info: { [string]: any } = device.info or {}
-	local facts: { Fact } = {
-		{ "Id", device.id },
-		{
-			"State",
-			if device.online
-				then "online, heard " .. View.ago(device.lastSeen, now)
-				elseif device.lastSeen then "offline, last seen " .. View.ago(device.lastSeen, now)
-				else "offline, never seen",
-		},
-	}
-	if #device.aliases > 0 then
-		table.insert(facts, { "Aliases", table.concat(device.aliases, ", ") })
-	end
-	table.insert(facts, { "Board", device.board or "not set" })
-	local update = if text_of(info.rolledBack)
-		then ` (rolled back from {info.rolledBack})`
-		elseif info.pendingVerify == true then " (new image not confirmed yet)"
-		else ""
-	table.insert(facts, { "Firmware", (text_of(info.firmware) or "unknown") .. update })
-	local wifi = text_of(info.ssid)
-	local signal = View.signal(info.rssi)
-	if wifi or signal ~= "" then
-		table.insert(facts, { "Wi-Fi", (wifi or "?") .. (if signal ~= "" then " · " .. signal else "") })
-	end
-	if text_of(info.ip) then
-		table.insert(facts, { "Address", info.ip })
-	end
-	if type(info.uptimeMs) == "number" then
-		-- The board said its uptime when it was last heard; an online box has run on since.
-		local seen = View.epoch(device.lastSeen)
-		local since = if device.online and seen then math.max(0, now - seen) else 0
-		table.insert(facts, { "Up for", View.duration(info.uptimeMs / 1000 + since) })
-	end
-	if type(info.bootCount) == "number" then
-		table.insert(facts, { "Boots", tostring(info.bootCount) })
-	end
-	if type(info.idfReset) == "number" then
-		local reason = IDF_RESET[info.idfReset] or `reason {info.idfReset}`
-		table.insert(facts, { "Last reset", if type(info.romReset) == "number" then `{reason} (ROM {info.romReset})` else reason })
-	end
-	if type(info.usbHost) == "boolean" then
-		table.insert(facts, { "USB", if info.usbHost then "a computer is connected" else "no computer" })
-	end
-	if device.port then
-		table.insert(facts, { "Serial port", device.port })
-	end
-	if device.home then
-		table.insert(facts, { "Home", device.home })
-	end
-	return facts
-end
-
 --- The ESP's own view of its STM32 in one line; nil when the firmware reports none.
 function View.stm(device: Device): string?
 	local stm = device.info and device.info.stm
@@ -490,34 +318,6 @@ function View.stm(device: Device): string?
 		table.insert(parts, "last reset: " .. tostring(stm.reset_cause))
 	end
 	return table.concat(parts, " · ")
-end
-
---- Each active fault: its line, and since when, how often and the board's detail.
-function View.fault_rows(device: Device, now: number): { { line: string, note: string } }
-	local out = {}
-	for _, fault in device.faults do
-		local notes: { string } = {}
-		if fault.since then
-			table.insert(notes, `since {View.clock(fault.since, now)} ({View.ago(fault.since, now)})`)
-		end
-		if type(fault.count) == "number" then
-			table.insert(notes, `{fault.count}×`)
-		end
-		if fault.detail and fault.detail ~= "" then
-			table.insert(notes, fault.detail)
-		end
-		table.insert(out, { line = View.fault_line(fault), note = table.concat(notes, " · ") })
-	end
-	return out
-end
-
---- Events as `{time, text}` lines, in the order given (newest first).
-function View.event_rows(events: { Event }, now: number): { Fact }
-	local out: { Fact } = {}
-	for _, event in events do
-		table.insert(out, { View.clock(event.at, now), if event.text ~= "" then event.text else event.name })
-	end
-	return out
 end
 
 --- The last status read: when, and what the ESP and the STM32 answered.
@@ -572,6 +372,435 @@ function View.reply_lines(data: any): { string }
 		end
 	end
 	return lines
+end
+
+---------------------------------------------------------------------------
+-- A box in plain words
+
+-- What each board kind is, in the words its home's README uses.
+View.BOARD_NAMES = {
+	lg = "Wired bus adapter",
+	mhi = "VRF bus adapter A",
+	toshiba = "VRF bus adapter B",
+	rf = "RF board",
+	arm = "Arm and camera",
+} :: { [string]: string }
+
+--- The board in two letters, for a box's mark.
+function View.board_mark(board: string?): string
+	if not board then
+		return "?"
+	end
+	return string.upper(string.sub(board, 1, 2))
+end
+
+--- What a box is doing: `off` (offline, whatever else is true), `fault`, `work` (a firmware update runs), `on`.
+function View.mood(device: Device): string
+	if not device.online then
+		return "off"
+	end
+	local status = device.info and device.info.status
+	if #device.faults > 0 or (type(status) == "table" and text_of(status.stmError) ~= nil) then
+		return "fault"
+	end
+	if device.job and device.job.state == "running" then
+		return "work"
+	end
+	return "on"
+end
+
+View.MOOD_TONE = { off = "muted", fault = "error", work = "accent", on = "success" } :: { [string]: string }
+
+--- Wi-Fi strength in a word; "unknown" when the board did not say.
+function View.signal_word(rssi: any): string
+	if type(rssi) ~= "number" then
+		return "unknown"
+	end
+	return if rssi >= -60 then "strong" elseif rssi >= -70 then "good" elseif rssi >= -80 then "weak" else "very weak"
+end
+
+--- The status line under a box's name, part by part: online or since when not, its software, its signal
+--- while online, and its faults. `tone` is `success`, `error`, `warning` or `` (plain).
+function View.status_line(device: Device, now: number): { Part }
+	local info: { [string]: any } = device.info or {}
+	local parts: { Part } = {}
+	if device.online then
+		table.insert(parts, { text = "Online", tone = "success" })
+	elseif device.lastSeen then
+		table.insert(parts, { text = "Offline, last seen " .. View.ago(device.lastSeen, now), tone = "warning" })
+	else
+		table.insert(parts, { text = "Offline, never seen", tone = "warning" })
+	end
+	if text_of(info.firmware) then
+		table.insert(parts, { text = "Software " .. tostring(info.firmware), tone = "" })
+	end
+	if device.online and type(info.rssi) == "number" then
+		local word = View.signal_word(info.rssi)
+		table.insert(parts, { text = string.upper(string.sub(word, 1, 1)) .. string.sub(word, 2) .. " signal", tone = if info.rssi < -80 then "warning" else "" })
+	end
+	local first = device.faults[1]
+	if not first then
+		table.insert(parts, { text = "No faults", tone = "" })
+	elseif #device.faults == 1 then
+		table.insert(parts, { text = View.fault_line(first), tone = "error" })
+	else
+		table.insert(parts, { text = `{#device.faults} faults`, tone = "error" })
+	end
+	return parts
+end
+
+--- A box in one short line, for its row in the list.
+function View.status_sentence(device: Device, now: number): string
+	local info: { [string]: any } = device.info or {}
+	if not device.online then
+		local at = View.epoch(device.lastSeen)
+		return if at then "Offline for " .. View.duration(now - at) else "Offline, never seen"
+	end
+	local job = device.job
+	if job and job.state == "running" then
+		return "Updating " .. View.job_text(job)
+	end
+	local first = device.faults[1]
+	if first then
+		return if #device.faults == 1 then View.fault_line(first) else `{#device.faults} faults`
+	end
+	local parts = { "Online" }
+	if text_of(info.firmware) then
+		table.insert(parts, tostring(info.firmware))
+	end
+	if type(info.rssi) == "number" then
+		table.insert(parts, View.signal_word(info.rssi) .. " signal")
+	end
+	return table.concat(parts, " · ")
+end
+
+--- How long the box has been up: what it said when last heard, and the time since while it is online.
+function View.uptime(device: Device, now: number): string?
+	local info: { [string]: any } = device.info or {}
+	if type(info.uptimeMs) ~= "number" then
+		return nil
+	end
+	local seen = View.epoch(device.lastSeen)
+	local since = if device.online and seen then math.max(0, now - seen) else 0
+	return View.duration(info.uptimeMs / 1000 + since)
+end
+
+--- Why the board last reset, in words; nil when it did not say.
+function View.reset_reason(device: Device): string?
+	local info: { [string]: any } = device.info or {}
+	if type(info.idfReset) ~= "number" then
+		return nil
+	end
+	return IDF_RESET[info.idfReset] or `reason {info.idfReset}`
+end
+
+--- A fault's own line of facts: since when, how often, and what the board said about it.
+function View.fault_meta(fault: Fault, now: number): string
+	local notes: { string } = {}
+	if fault.since then
+		table.insert(notes, `since {View.clock(fault.since, now)} ({View.ago(fault.since, now)})`)
+	end
+	if type(fault.count) == "number" and fault.count > 1 then
+		table.insert(notes, `{fault.count}×`)
+	end
+	return table.concat(notes, " · ")
+end
+
+---------------------------------------------------------------------------
+-- Events
+
+export type EventGroup = {
+	name: string,
+	title: string,
+	detail: string,
+	-- How many of the events read the same.
+	count: number,
+	-- The newest of them, and the oldest when there are several.
+	at: string,
+	first: string?,
+	tone: string,
+}
+
+local EVENT_TITLES: { [string]: string } = {
+	online = "Came online",
+	offline = "Went offline",
+	fault = "Fault",
+	firmware = "Firmware update",
+	restart = "The board restarted",
+	stm_restarted = "The STM32 restarted",
+	stm_recovery = "The STM32 app was put back",
+	usb_host = "USB",
+	label = "A key was labelled",
+}
+local EVENT_TONES: { [string]: string } = { online = "success", offline = "warning", fault = "error" }
+
+-- An event's sentence without the box's name in front and what its title already says.
+local function event_detail(event: Event, label: string): string
+	local text = event.text
+	if string.sub(text, 1, #label + 1) == label .. " " then
+		text = string.sub(text, #label + 2)
+	elseif string.sub(text, 1, #label + 2) == label .. ": " then
+		text = string.sub(text, #label + 3)
+	end
+	for _, lead in { "is online: ", "is online.", "is offline: ", "is offline.", "fault ", "Fault " } do
+		if string.sub(text, 1, #lead) == lead then
+			text = string.sub(text, #lead + 1)
+			break
+		end
+	end
+	if text == event.name then
+		return ""
+	end
+	return (string.gsub(text, "^%l", string.upper))
+end
+
+--- The newest events of a box as at most `max` lines, newest first: events that read the same are one
+--- line with a count, so forty "is online" lines are one, also when "is offline" lines sit between them.
+function View.group_events(events: { Event }, label: string, max: number): { EventGroup }
+	local groups: { EventGroup } = {}
+	local by_key: { [string]: EventGroup } = {}
+	for _, event in events do
+		local detail = event_detail(event, label)
+		-- Coming and going repeat with other numbers each time; anything else repeats only word for word.
+		local key = if event.name == "online" or event.name == "offline" then event.name else event.name .. "\0" .. detail
+		local known = by_key[key]
+		if known then
+			known.count += 1
+			known.first = event.at
+		elseif #groups < max then
+			local title = EVENT_TITLES[event.name]
+			if not title then
+				local words = string.gsub(event.name, "_", " ")
+				title = string.gsub(words, "^%l", string.upper)
+			end
+			local group: EventGroup = {
+				name = event.name,
+				title = title,
+				detail = detail,
+				count = 1,
+				at = event.at,
+				tone = EVENT_TONES[event.name] or "muted",
+			}
+			by_key[key] = group
+			table.insert(groups, group)
+		end
+	end
+	return groups
+end
+
+---------------------------------------------------------------------------
+-- Firmware
+
+-- A version's numbers: `0.8.2` → {0, 8, 2}; what follows them (`-rc1`) does not count.
+local function numbers(version: string): { number }
+	local out: { number } = {}
+	for part in string.gmatch(string.match(version, "^[vV]?([%d%.]+)") or "", "%d+") do
+		table.insert(out, tonumber(part) :: number)
+	end
+	return out
+end
+
+--- Whether version `a` is newer than `b`. A version without numbers is never newer.
+function View.newer(a: string?, b: string?): boolean
+	local left, right = numbers(a or ""), numbers(b or "")
+	if #left == 0 then
+		return false
+	elseif #right == 0 then
+		return true
+	end
+	for i = 1, math.max(#left, #right) do
+		local l, r = left[i] or 0, right[i] or 0
+		if l ~= r then
+			return l > r
+		end
+	end
+	return false
+end
+
+export type Release = { kind: string, target: string, version: string, size: number, path: string }
+
+--- The version of each firmware the box runs: `esp`, and `stm` when it has an STM32 that answers.
+function View.running(device: Device): { [string]: string }
+	local info: { [string]: any } = device.info or {}
+	local out: { [string]: string } = {}
+	if text_of(info.firmware) then
+		out.esp = tostring(info.firmware)
+	end
+	local stm = info.stm
+	local status = info.status
+	if type(stm) == "table" and text_of(stm.version) then
+		out.stm = tostring(stm.version)
+	elseif type(status) == "table" and type(status.stm) == "table" and text_of(status.stm.version) then
+		out.stm = tostring(status.stm.version)
+	end
+	return out
+end
+
+--- The releases that are newer than what the box runs, the newest of each kind first.
+function View.updates(device: Device, releases: { Release }): { Release }
+	local running = View.running(device)
+	local best: { [string]: Release } = {}
+	for _, release in releases do
+		local now = running[release.kind]
+		if (release.kind == "esp" or release.kind == "stm") and View.newer(release.version, now) then
+			local known = best[release.kind]
+			if not known or View.newer(release.version, known.version) then
+				best[release.kind] = release
+			end
+		end
+	end
+	local out: { Release } = {}
+	for _, kind in { "esp", "stm" } do
+		if best[kind] then
+			table.insert(out, best[kind])
+		end
+	end
+	return out
+end
+
+---------------------------------------------------------------------------
+-- Homes
+
+--- A path with the user's home folder written `~`.
+function View.short_path(path: string, home: string?): string
+	if home and home ~= "" and #path > #home and string.lower(string.sub(path, 1, #home)) == string.lower(home) then
+		local rest = string.sub(path, #home + 1)
+		if string.find(rest, "^[/\\]") then
+			return "~" .. rest
+		end
+	end
+	return path
+end
+
+--- A file's `file://` address, for a link that opens it.
+function View.file_url(path: string): string
+	local slashed = string.gsub(path, "\\", "/")
+	local encoded = string.gsub(slashed, "[^%w%-%._~/:]", function(char: string): string
+		return string.format("%%%02X", string.byte(char))
+	end)
+	return if string.sub(encoded, 1, 1) == "/" then "file://" .. encoded else "file:///" .. encoded
+end
+
+--- A journal day (`2026-03-01`) for a person: Today, Yesterday, else the weekday and date.
+function View.day_label(day: string, now: number): string
+	if day == os.date("%Y-%m-%d", now) then
+		return "Today"
+	elseif day == os.date("%Y-%m-%d", now - 86400) then
+		return "Yesterday"
+	end
+	local at = View.epoch(day .. "T12:00:00Z")
+	return if at then os.date("!%a %d %b %Y", at) else day
+end
+
+export type Card = {
+	id: string,
+	title: string,
+	medium: string?,
+	brand: string?,
+	model: string?,
+	confidence: string,
+	commands: number,
+	verified: number,
+	fields: number,
+	examples: number,
+	updatedAt: string,
+}
+
+--- How much of a protocol card is known, in a line: `bus · 4 of 6 commands verified · 3 fields`.
+function View.card_line(card: Card): string
+	local parts: { string } = {}
+	if card.medium and card.medium ~= "" then
+		table.insert(parts, card.medium)
+	end
+	if card.commands > 0 then
+		table.insert(parts, `{card.verified} of {card.commands} commands verified`)
+	else
+		table.insert(parts, "no commands yet")
+	end
+	if card.fields > 0 then
+		table.insert(parts, `{card.fields} {if card.fields == 1 then "field" else "fields"}`)
+	end
+	return table.concat(parts, " · ")
+end
+
+View.CONFIDENCE_TONE = { confirmed = "success", partial = "warning", guess = "muted" } :: { [string]: string }
+
+---------------------------------------------------------------------------
+-- The wire
+
+export type TrafficLine = { at: string, kind: string, text: string }
+
+-- What each kind of line is, in the few letters before it, and its tone.
+View.TRAFFIC_MARK = {
+	event = { "event", "muted" },
+	tx = { "sent", "accent" },
+	rx = { "reply", "" },
+	error = { "error", "error" },
+	["serial-rx"] = { "usb", "muted" },
+	["serial-tx"] = { "usb out", "accent" },
+	note = { "note", "muted" },
+} :: { [string]: { string } }
+
+--- The lines of the wire that hold `query` (ignoring case); all of them without one. At most the
+--- newest `max`.
+function View.traffic_shown(lines: { TrafficLine }, query: string, max: number): { TrafficLine }
+	local want = string.lower(string.match(query, "^%s*(.-)%s*$") or "")
+	local out: { TrafficLine } = {}
+	for i = #lines, 1, -1 do
+		local line = lines[i]
+		if want == "" or string.find(string.lower(line.text), want, 1, true) or string.find(line.kind, want, 1, true) then
+			table.insert(out, 1, line)
+			if #out >= max then
+				break
+			end
+		end
+	end
+	return out
+end
+
+--- The time of a line of the wire: the hour today, the date too on another day.
+function View.stamp(iso: string, now: number): string
+	local at = View.epoch(iso)
+	if not at then
+		return "?"
+	end
+	if os.date("%Y-%m-%d", at) == os.date("%Y-%m-%d", now) then
+		return os.date("%H:%M:%S", at)
+	end
+	return os.date("%d %b %H:%M", at)
+end
+
+--- Why something that needs the board cannot be done now; nil while the box is online.
+function View.offline_reason(device: Device, now: number): string?
+	if device.online then
+		return nil
+	end
+	local since = if device.lastSeen
+		then `offline since {View.clock(device.lastSeen, now)} ({View.ago(device.lastSeen, now)})`
+		else "offline and was never seen"
+	return `{device.label} is {since}: this needs the board.`
+end
+
+--- The boxes whose name, alias, id or board holds `query` (ignoring case); all of them without one.
+function View.filter(devices: { Device }, query: string): { Device }
+	local want = string.lower(string.match(query, "^%s*(.-)%s*$") or "")
+	if want == "" then
+		return devices
+	end
+	local out: { Device } = {}
+	for _, device in devices do
+		local hay = { device.label, device.id, device.board or "" }
+		for _, alias in device.aliases do
+			table.insert(hay, alias)
+		end
+		for _, text in hay do
+			if string.find(string.lower(text), want, 1, true) then
+				table.insert(out, device)
+				break
+			end
+		end
+	end
+	return out
 end
 
 ---------------------------------------------------------------------------
@@ -645,16 +874,35 @@ function View.status(state: State?, problem: string?): Status
 	return { text = text, tone = if c.faults > 0 then "error" elseif c.online < c.total then "warning" else nil }
 end
 
---- Brokers in a line: `broker.example.net connected · other.example.net connecting`.
-function View.brokers(state: State): { { text: string, tone: string } }
+--- The brokers as badges for the head: one that counts the connected ones, and one for each broker that
+--- is not, with why in `title`.
+function View.brokers(state: State): { { text: string, tone: string, title: string } }
 	local out = {}
+	local up = 0
+	local names: { string } = {}
 	for _, broker in state.brokers do
-		local tone = if broker.state == "connected" then "success" elseif broker.state == "connecting" then "pending" else "error"
-		local text = `{broker.host} {broker.state}`
-		if broker.state ~= "connected" and broker.error and broker.error ~= "" then
-			text ..= ": " .. broker.error
+		if broker.state == "connected" then
+			up += 1
+			table.insert(names, `{broker.host}:{broker.port}`)
 		end
-		table.insert(out, { text = text, tone = tone })
+	end
+	if up > 0 then
+		table.insert(out, {
+			text = if up == #state.brokers then (if up == 1 then "Broker connected" else `{up} brokers connected`) else `{up} of {#state.brokers} brokers`,
+			tone = "success",
+			title = table.concat(names, ", "),
+		})
+	end
+	for _, broker in state.brokers do
+		if broker.state ~= "connected" then
+			local name = string.match(broker.host, "^[^%.]+") or broker.host
+			local why = if broker.error and broker.error ~= "" then ": " .. broker.error else ""
+			table.insert(out, {
+				text = `{name} {if broker.state == "connecting" then "connecting" else "down"}`,
+				tone = if broker.state == "connecting" then "pending" else "warning",
+				title = `{broker.host}:{broker.port} {broker.state}{why}`,
+			})
+		end
 	end
 	return out
 end

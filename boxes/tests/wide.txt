@@ -1,0 +1,43 @@
+# The same pane across a whole screen: the boxes are a list on the left, the selected box on the right.
+# Made-up boxes and agents, as in views.txt.
+size 2400 760
+ready
+run "bun boxes/tests/fake_boxd.ts scene fleet"
+plugins load boxes
+plugins run plugin.boxes.open
+zoom
+plugins expect "2 of 3 online"
+# The rows of the list: a box that is updating, one with faults, one that is offline.
+plugins expect "Updating esp 0.9.0"
+plugins expect "2 faults"
+plugins expect "Offline for"
+plugins expect "Signal, last 6 hours"
+wait 1500
+shot status
+key Tab
+plugins expect "Open its pane"
+plugins expect "Why did it drop off Wi-Fi this morning?"
+wait 1500
+shot chat
+key Tab
+plugins expect "Events and replies over MQTT"
+wait 2500
+shot control
+key Tab
+plugins expect "Open report"
+wait 1500
+shot protocols
+key Tab
+plugins expect "Why did it drop off Wi-Fi this morning?"
+wait 1000
+shot work
+key Tab
+plugins expect "Copy path"
+wait 1500
+shot files
+# The list picks the box: the next one has two faults.
+key Tab
+key Down
+plugins expect "no answer to 3 pings"
+wait 1000
+shot status-faults

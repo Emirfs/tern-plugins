@@ -336,6 +336,8 @@ export interface DeviceManagerDeps {
   foundReleases(dir: string): void;
   /** Where a box's photos go: its home's `camera`; the data folder when it has no home. */
   cameraFolder(deviceId: string): string | undefined;
+  /** Every request to a board, its answer or why none came: the wire a pane shows. */
+  traffic?(deviceId: string, kind: "tx" | "rx" | "error", body: Record<string, unknown>): void;
   options?: DeviceManagerOptions;
 }
 
@@ -385,6 +387,7 @@ export class DeviceManager {
       ...(this.#options.retryMs ? { retryMs: this.#options.retryMs } : {}),
       seen: (id, body) => this.#seen(id, body),
       event: (id, body) => this.#event(id, body),
+      ...(deps.traffic ? { traffic: deps.traffic } : {}),
       brokerStatus: (status) => {
         this.#brokers = status;
         this.#listener.changed();

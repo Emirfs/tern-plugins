@@ -80,4 +80,98 @@ function fixture.fleet(rev: number): any
 	})
 end
 
+--- What the helper answers about a box's home: two protocol cards, three journal days, documents, files.
+function fixture.home(label: string): any
+	local path = "C:\\boxes\\" .. label
+	return {
+		path = path,
+		journal = { os.date("%Y-%m-%d", fixture.NOW), "2027-01-12", "2027-01-10" },
+		documents = { { name = "NOTES.md", size = 610, changedAt = iso(3600) }, { name = "README.md", size = 800, changedAt = iso(86400) } },
+		photos = { { path = path .. "\\camera\\unit-on.png", name = "unit-on.png", size = 3, at = iso(7200) } },
+		files = {
+			{ path = "camera", name = "camera", dir = true, changedAt = iso(7200), children = {
+				{ path = "camera/unit-on.png", name = "unit-on.png", dir = false, size = 3, changedAt = iso(7200) },
+			} },
+			{ path = "events", name = "events", dir = true, changedAt = iso(60), children = {}, more = 12 },
+			{ path = "NOTES.md", name = "NOTES.md", dir = false, size = 610, changedAt = iso(3600) },
+		},
+		cards = {
+			{ id = "c0ffee01", title = "Wired remote bus", medium = "bus", brand = "Northwind", confidence = "partial", commands = 4, verified = 2, fields = 2, examples = 2, updatedAt = iso(7200) },
+			{ id = "c0ffee02", title = "Infrared remote", medium = "ir", confidence = "guess", commands = 0, verified = 0, fields = 0, examples = 1, updatedAt = iso(86400 * 3) },
+		},
+	}
+end
+
+function fixture.card(id: string, title: string, label: string): any
+	return {
+		id = id,
+		title = title,
+		confidence = "partial",
+		commands = 4,
+		verified = 2,
+		fields = 2,
+		examples = 2,
+		updatedAt = iso(7200),
+		markdown = `# {title}\n\nProtocol card of {label}.\n`,
+		file = `C:\\boxes\\{label}\\protocols\\{id}.md`,
+		sheet = `C:\\boxes\\{label}\\protocols\\{id}.xlsx`,
+	}
+end
+
+function fixture.journal(day: string): any
+	return {
+		days = { day },
+		day = day,
+		file = "C:\\boxes\\Bench\\journal\\" .. day .. ".md",
+		truncated = false,
+		entries = {
+			{
+				time = "09:12:40",
+				trigger = "message",
+				prompt = "Why did the bus go quiet?",
+				steps = {
+					{ kind = "tool", time = "09:12:44", name = "device_status", text = '{"device":"Bench"}' },
+					{ kind = "tool", time = "09:12:51", name = "device_command", text = '{"cmd":"STM BUS STATUS"}', failed = "Bench did not answer within 8 s (offline?)." },
+					{ kind = "peer", time = "09:13:02", name = "Roof", direction = "in", text = "I see the same frames here." },
+				},
+				answer = "The outdoor unit is off: no frame since 08:40.",
+			},
+		},
+	}
+end
+
+function fixture.wire(): any
+	return {
+		port = "COM7",
+		lines = {
+			{ at = iso(60), kind = "event", text = "heartbeat rssi=-58 uptime_ms=3600000" },
+			{ at = iso(30), kind = "tx", text = "GPIO READ 5" },
+			{ at = iso(29), kind = "rx", text = '{"pin":5,"level":1}' },
+			{ at = iso(20), kind = "serial-rx", text = "I (812) wifi: connected" },
+		},
+	}
+end
+
+function fixture.signal(): any
+	local points = {}
+	for i = 12, 1, -1 do
+		table.insert(points, { at = iso(i * 1800), value = -55 - i })
+	end
+	return { hours = 6, signal = points, drops = 2 }
+end
+
+fixture.FAULTS = {
+	faults = {
+		F01 = { title = "The STM32 does not answer", hint = "Its supply and the UART wires.", severity = "critical" },
+		F11 = { title = "Weak Wi-Fi for 5 minutes", hint = "Antenna direction.", severity = "info" },
+	},
+}
+
+fixture.RELEASES = {
+	releases = {
+		{ kind = "esp", target = "esp32-lg", version = "0.9.0", size = 981000, path = "C:\\releases\\esp32-lg-0.9.0.bin" },
+		{ kind = "esp", target = "esp32-lg", version = "0.8.2", size = 978400, path = "C:\\releases\\esp32-lg-0.8.2.bin" },
+	},
+}
+
 return fixture

@@ -63,6 +63,12 @@ local function builders(): any
 	ui.span = function(t: string, s: string?): any
 		return { t = t, s = s }
 	end
+	ui.link = function(t: string, href: string, s: string?): any
+		return { t = t, s = s, href = href }
+	end
+	ui.el = function(tag: string, props: any, children: any): any
+		return { k = "el", p = merged({ tag = tag }, props), c = children }
+	end
 	ui.text = function(spans: any): any
 		return { k = "text", p = { spans = spans } }
 	end
@@ -112,7 +118,23 @@ local function builders(): any
 end
 
 -- Props that hold what a person reads; strings under other names (keys, tones, actions) are not text.
-local TEXT = { text = true, head = true, label = true, detail = true, value = true, title = true, empty = true, meta = true }
+local TEXT = {
+	text = true,
+	head = true,
+	label = true,
+	detail = true,
+	value = true,
+	title = true,
+	empty = true,
+	meta = true,
+	placeholder = true,
+	sub = true,
+	hint = true,
+	time = true,
+	author = true,
+	status = true,
+	badge = true,
+}
 local SKIP = { actions = true, menu = true, keys = true, cols = true }
 
 --- Everything a person reads in a view (or any part of one), line by line.
@@ -176,8 +198,19 @@ local function loader(env: { [string]: any }): (path: string) -> any
 		local dir = string.match(path, "^(.*)/[^/]+$") or "."
 		local scope = table.clone(env)
 		scope.require = function(rel: string): any
-			local target = string.gsub(rel, "^%./", dir .. "/")
-			return load(target .. ".luau")
+			local from = dir
+			local rest = rel
+			while true do
+				if string.sub(rest, 1, 2) == "./" then
+					rest = string.sub(rest, 3)
+				elseif string.sub(rest, 1, 3) == "../" then
+					rest = string.sub(rest, 4)
+					from = string.match(from, "^(.*)/[^/]+$") or "."
+				else
+					break
+				end
+			end
+			return load(from .. "/" .. rest .. ".luau")
 		end
 		local chunk = luau.load(luau.compile(fs.readFile(path)), { debugName = path, environment = scope })
 		local value = chunk()
@@ -210,6 +243,9 @@ export type Host = {
 	frames: { any },
 	opened: { string },
 	copied: { string },
+	toasts: { string },
+	-- What `tern.kv` holds.
+	kv: { [string]: any },
 	-- Ends a process: `data` is printed as JSON on stdout.
 	finish: (proc: Proc, result: { data: any?, status: number?, stdout: string?, stderr: string?, timed_out: boolean? }) -> (),
 	-- Answers a request with JSON `data`, or fails it.
@@ -239,6 +275,8 @@ function stub.host(root: string): Host
 		frames = {},
 		opened = {},
 		copied = {},
+		toasts = {},
+		kv = {},
 	} :: Host
 
 	local tern = {
@@ -265,6 +303,14 @@ function stub.host(root: string): Host
 			end,
 			read = function(path: string): string
 				return h.files[path] or error("no such file: " .. path)
+			end,
+		},
+		kv = {
+			get = function(key: string): any
+				return h.kv[key]
+			end,
+			set = function(key: string, value: any)
+				h.kv[key] = value
 			end,
 		},
 		process = {
@@ -322,6 +368,12 @@ function stub.host(root: string): Host
 		end,
 		copy = function(_self: any, text: string)
 			table.insert(h.copied, text)
+		end,
+		toast = function(_self: any, _level: string, text: string)
+			table.insert(h.toasts, text)
+		end,
+		blob = function(_self: any, bytes: string): string
+			return "blob:" .. #bytes
 		end,
 	}
 
@@ -439,6 +491,7 @@ end
 
 export type Window = {
 	commands: { [string]: any },
+	handlers: { [string]: (any, any) -> () },
 	exports: { [string]: (...any) -> ...any },
 	context: ((any) -> string?)?,
 	status: ((any) -> any)?,
@@ -454,6 +507,18 @@ export type Window = {
 	copied: { string },
 	focused: { number },
 	opened: { { kind: string, args: any } },
+	-- The agents `cx.agents:list()` reports, their conversations by pane, and what `try_ask` answers.
+	agents: { any },
+	transcripts: { [number]: { any } },
+	ask_status: string,
+	asked: { { pane: number, text: string } },
+	started: { any },
+	interrupted: { number },
+	terminals: { any },
+	-- The sessions of the window, the one shown, and the tabs that were named.
+	sessions: { any },
+	shown: number,
+	tab_names: { [number]: string },
 	-- A fresh window `cx`.
 	cx: () -> any,
 	-- Fires the timers that are due after `ms`.
@@ -466,9 +531,11 @@ export type Window = {
 	call: (name: string, ...any) -> { returned: any, replied: { any }, failed: { string }, call: any },
 }
 
-function stub.window(root: string): Window
+--- Loads the window.luau under `root`; `env` is what `tern.getenv` knows and `files` what `tern.fs.read` finds.
+function stub.window(root: string, env: { [string]: string }?, files: { [string]: string }?): Window
 	local w = {
 		commands = {},
+		handlers = {},
 		exports = {},
 		refreshes = 0,
 		timers = {},
@@ -480,6 +547,16 @@ function stub.window(root: string): Window
 		copied = {},
 		focused = {},
 		opened = {},
+		agents = {},
+		transcripts = {},
+		ask_status = "accepted",
+		asked = {},
+		started = {},
+		interrupted = {},
+		terminals = {},
+		sessions = { { id = 1, name = "main", host = 0 } },
+		shown = 1,
+		tab_names = {},
 	} :: Window
 	local now = 0
 
@@ -500,15 +577,77 @@ function stub.window(root: string): Window
 					table.insert(w.sent, record)
 					return awaitable(record)
 				end,
+				list = function(): { any }
+					return { { id = 0, kind = "local" } }
+				end,
+				switch = function() end,
+				terminal = function(_self: any, host: any, opts: any): number
+					table.insert(w.terminals, { host = host, cwd = opts.cwd })
+					return 77
+				end,
+			},
+			window_key = function(): string
+				return "w1"
+			end,
+			agents = {
+				list = function(): { any }
+					return w.agents
+				end,
+				transcript = function(_self: any, pane: number, _opts: any): { any }
+					return w.transcripts[pane] or error("no agent in pane " .. pane)
+				end,
+				try_ask = function(_self: any, pane: number, text: string): any
+					table.insert(w.asked, { pane = pane, text = text })
+					return { status = w.ask_status }
+				end,
+				start = function(_self: any, opts: any): number
+					table.insert(w.started, opts)
+					return 40 + #w.started
+				end,
+				interrupt = function(_self: any, pane: number)
+					table.insert(w.interrupted, pane)
+				end,
+				stop = function() end,
+			},
+			sessions = {
+				current = function(): any
+					for _, session in w.sessions do
+						if session.id == w.shown then
+							return session
+						end
+					end
+					return nil
+				end,
+				list = function(): { any }
+					return w.sessions
+				end,
+				create = function(_self: any, opts: any): any
+					local session = { id = #w.sessions + 1, name = opts.name, host = 0, cwd = opts.cwd }
+					table.insert(w.sessions, session)
+					w.shown = session.id
+					return session
+				end,
+				switch = function(_self: any, id: number)
+					w.shown = id
+				end,
 			},
 			session = {
 				panes = function(): { any }
 					return w.panes
 				end,
+				focused = function(): number?
+					return 3
+				end,
+				tab_of = function(_self: any, pane: number): number?
+					return pane + 100
+				end,
 			},
 			layout = {
 				focus = function(_self: any, pane: number)
 					table.insert(w.focused, pane)
+				end,
+				name_tab = function(_self: any, tab: number, name: string)
+					w.tab_names[tab] = name
 				end,
 			},
 			new_block = function(_self: any, kind: string, args: any): number?
@@ -536,6 +675,16 @@ function stub.window(root: string): Window
 
 	local tern = {
 		runtime = { os = "windows" },
+		plugin = { id = "boxes", name = "Boxes", dir = stub.DIR, data = stub.DATA },
+		getenv = function(name: string): string?
+			return if env then env[name] else nil
+		end,
+		fs = {
+			read = function(path: string): string
+				return (files and files[path]) or error("no such file: " .. path)
+			end,
+		},
+		log = { warn = function() end },
 		json = {
 			encode = stub.encode,
 			decode = stub.decode,
@@ -568,7 +717,9 @@ function stub.window(root: string): Window
 				w.context = fn
 			end,
 		},
-		on = function() end,
+		on = function(name: string, fn: (any, any) -> ())
+			w.handlers[name] = fn
+		end,
 	}
 
 	w.advance = function(ms)

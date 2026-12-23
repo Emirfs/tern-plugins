@@ -12,6 +12,7 @@ import {
   BOARD_KINDS,
   type BrokerStatus,
   CAMERA_RESOLUTIONS,
+  FAULTS,
   isAllowedCommand,
   isBoardKind,
   isReadOnlyCommand,
@@ -23,10 +24,18 @@ import { DeviceManager, type DeviceManagerOptions, deviceEventText, type Managed
 import { MCP_PATH, McpEndpoint } from "./mcp.ts";
 import { News } from "./news.ts";
 import { absolutePath, type Config, homesOf, readConfig, writeConfig } from "./paths.ts";
+import { HomeReader } from "./reading.ts";
 import type { SecretStore } from "./secrets.ts";
 import { DeviceStore } from "./store.ts";
 import { DEVICE_RULES, findDevice, servedTools } from "./tools.ts";
-import { type DeviceEvent, type DeviceRow, type FirmwareKind, requestMessage } from "./types.ts";
+import { eventText, replyText, requestText, shownRequest, Traffic, type TrafficLine } from "./traffic.ts";
+import {
+  type DeviceEvent,
+  type DeviceRow,
+  type FirmwareKind,
+  type ProtocolCard,
+  requestMessage,
+} from "./types.ts";
 import { SerialHub, type SerialSystem, systemSerial } from "./usb-serial.ts";
 
 /** The longest a `GET /state?wait=` is held, and how long one is held when it does not say. */
@@ -36,6 +45,10 @@ const EVENTS_SHOWN = 20;
 const RECENT_DAYS = 14;
 const EVENTS_DEFAULT = 50;
 const EVENTS_MAX = 500;
+/** How many lines of a box's wire a pane gets, and how many of its home's events fill the wire of a daemon that just started. */
+const TRAFFIC_DEFAULT = 200;
+const TRAFFIC_MAX = 400;
+const TRAFFIC_SEED = 40;
 const FIRMWARE_KINDS: readonly string[] = ["esp", "stm", "stm-boot"];
 
 export interface Device extends ManagedDevice {
@@ -109,6 +122,21 @@ function optionalText(args: Args, key: string): string | undefined {
   return value;
 }
 
+/** A protocol card in a list: what it is and how much of it is known. */
+const cardSummary = (card: ProtocolCard) => ({
+  id: card.id,
+  title: card.title,
+  ...(card.medium ? { medium: card.medium } : {}),
+  ...(card.brand ? { brand: card.brand } : {}),
+  ...(card.model ? { model: card.model } : {}),
+  confidence: card.confidence,
+  commands: card.commands?.length ?? 0,
+  verified: card.commands?.filter((command) => command.status === "verified").length ?? 0,
+  fields: card.fields?.length ?? 0,
+  examples: card.examples.length,
+  updatedAt: card.updatedAt,
+});
+
 function optionalWhole(args: Args, key: string, min: number, max: number): number | undefined {
   const value = args[key];
   if (value === undefined || value === null) return undefined;
@@ -131,6 +159,8 @@ export class Service {
   readonly #feeds: CameraFeeds;
   readonly #news: News;
   readonly #mcp: McpEndpoint;
+  readonly #reader: HomeReader;
+  readonly #traffic = new Traffic();
   #config: Config;
   #configProblems: string[];
   #homes: DeviceHomes;
@@ -155,6 +185,7 @@ export class Service {
     this.#configProblems = problems;
     this.#homes = new DeviceHomes({ root: homesOf(config), now: () => new Date(this.#now()) });
     this.#cards = new ProtocolCards({ homes: this.#homes, now: this.#now });
+    this.#reader = new HomeReader({ homes: () => this.#homes, now: this.#now });
     this.#store = new DeviceStore(join(options.dataDir, "devices.json"));
     this.#manager = new DeviceManager({
       store: this.#store,
@@ -163,6 +194,11 @@ export class Service {
       releasesDir: () => this.#config.releases,
       foundReleases: (dir) => this.#apply({ ...this.#config, releases: dir }),
       cameraFolder: (deviceId) => this.#homes.cameraFolder(deviceId),
+      traffic: (deviceId, kind, body) => {
+        if (kind === "tx" && !shownRequest(body)) return;
+        const text = kind === "tx" ? requestText(body) : kind === "rx" ? replyText(body) : String(body.error);
+        this.#traffic.add(deviceId, { at: new Date(this.#now()).toISOString(), kind, text });
+      },
       ...(options.manager ? { options: options.manager } : {}),
       listener: {
         changed: () => this.#bump(),
@@ -175,6 +211,7 @@ export class Service {
         removed: (deviceId) => {
           this.#recent.delete(deviceId);
           this.#homeProblems.delete(deviceId);
+          this.#traffic.forget(deviceId);
           this.#hub.reload();
         },
       },
@@ -413,6 +450,8 @@ export class Service {
   #event(deviceId: string, event: DeviceEvent): void {
     const row = this.#manager.get(deviceId);
     if (!row) return;
+    this.#wire(deviceId);
+    this.#traffic.add(deviceId, { at: event.at, kind: "event", text: eventText(event) });
     if (event.name !== "heartbeat") {
       const recent = this.#recentOf(deviceId);
       recent.unshift(event);
@@ -427,6 +466,21 @@ export class Service {
     }
     this.#hub.deviceEvent(deviceId, event);
     if (event.name !== "heartbeat") this.#bump();
+  }
+
+  /** A box's wire before its first line since this daemon started: the newest events of its home go in first. */
+  #wire(deviceId: string): void {
+    if (this.#traffic.has(deviceId)) return;
+    let older: TrafficLine[] = [];
+    try {
+      older = this.#homes
+        .events(deviceId, { limit: TRAFFIC_SEED, heartbeats: true, days: 2 })
+        .reverse()
+        .map((event) => ({ at: event.at, kind: "event", text: eventText(event) }));
+    } catch {
+      // A home that cannot be read has nothing to show.
+    }
+    this.#traffic.seed(deviceId, older);
   }
 
   /** Takes new settings into use; the homes are looked for again when their folder changed. */
@@ -576,6 +630,59 @@ export class Service {
       }
       case "settings":
         return this.#settings(args);
+      case "home": {
+        const row = this.#box(args);
+        return { ...this.#reader.overview(row.id), cards: this.#cards.list(row.id).map(cardSummary) };
+      }
+      case "card": {
+        const row = this.#box(args);
+        const { card, ...report } = this.#cards.report(row, text(args, "id"));
+        return { ...cardSummary(card), ...report };
+      }
+      case "journal":
+        return this.#reader.journal(this.#box(args).id, optionalText(args, "day"));
+      case "document":
+        return this.#reader.document(this.#box(args).id, text(args, "name"));
+      case "history":
+        return this.#reader.history(this.#box(args).id, optionalWhole(args, "hours", 1, 24 * 14));
+      case "traffic": {
+        const row = this.#box(args);
+        this.#wire(row.id);
+        const port = this.#hub.portOf(row.id);
+        const serial: TrafficLine[] = this.#hub.read(row.id, TRAFFIC_MAX).map((line) => ({
+          at: line.at,
+          kind: line.kind === "rx" ? "serial-rx" : line.kind === "tx" ? "serial-tx" : "note",
+          text: line.text,
+        }));
+        return {
+          lines: this.#traffic.list(row.id, optionalWhole(args, "limit", 1, TRAFFIC_MAX) ?? TRAFFIC_DEFAULT, serial),
+          ...(port ? { port } : {}),
+        };
+      }
+      case "faults":
+        return {
+          faults: Object.fromEntries(
+            Object.entries(FAULTS).map(([code, fault]) => [
+              code,
+              { title: fault.title, hint: fault.hint, severity: fault.severity },
+            ]),
+          ),
+        };
+      case "ports":
+        return { ports: await this.#hub.ports() };
+      case "link": {
+        const row = this.#home(this.#box(args).id);
+        const port = optionalText(args, "port")?.trim();
+        this.#hub.link(row.id, port || undefined);
+        this.#log(`rpc link ${row.id}: ${port || "(none)"}`);
+        return port ? { port } : {};
+      }
+      case "serial_reset": {
+        const row = this.#box(args);
+        this.#hub.reset(row.id);
+        this.#log(`rpc serial_reset ${row.id}`);
+        return { reset: true };
+      }
       case "news": {
         const cursor = text(args, "cursor").trim();
         if (cursor.length > 100) throw new RequestError("A cursor's name is at most 100 characters.");

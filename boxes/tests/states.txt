@@ -1,0 +1,44 @@
+# A box with faults, a box that is offline, and a box whose agent is at work or was never started.
+# Made-up boxes and agents, as in views.txt. No step sends a chat message.
+size 1200 760
+ready
+run "bun boxes/tests/fake_boxd.ts scene fleet"
+plugins load boxes
+plugins run plugin.boxes.open
+zoom
+plugins expect "2 of 3 online"
+
+# Greenhouse: two faults, each with where to look; its agent is working.
+key Down
+plugins expect "Very weak signal"
+plugins expect "no answer to 3 pings"
+plugins expect "Look at"
+wait 1000
+shot faults
+key Tab
+plugins expect "What is this box doing right now?"
+plugins expect "Stop"
+wait 1000
+shot chat-working
+key Tab
+key Tab
+key Tab
+key Tab
+key Tab
+
+# Roof: offline since two hours. What needs the board is off and says why; the rest still reads.
+key Down
+plugins expect "Offline, last seen"
+wait 1000
+shot offline
+key Tab
+plugins expect "Roof has no agent yet"
+wait 600
+shot chat-none
+key Tab
+plugins expect "Events and replies over MQTT"
+wait 1500
+shot offline-control
+key Tab
+plugins expect "No protocol cards yet"
+shot protocols-none

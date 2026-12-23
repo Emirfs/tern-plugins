@@ -1,4 +1,8 @@
 {
-	"env": { "BOXES_PORT": "17431" },
-	"after": ["bun", "-e", "await fetch(\"http://127.0.0.1:17431/stop\", { method: \"POST\" }).catch(() => {})"]
+	"env": {
+		"BOXES_PORT": "17431",
+		"BOXES_HELPER": "tests/fake_boxd.ts",
+		"BOXES_AGENTS": "tests/agents.json"
+	},
+	"after": ["bun", "boxes/tests/fake_boxd.ts", "stop"]
 }

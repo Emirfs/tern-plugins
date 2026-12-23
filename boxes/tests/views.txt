@@ -1,0 +1,69 @@
+# The six views of a box that is online, in a pane half a screen wide: the boxes fold into a select.
+#   lune run scripts/scenes.luau boxes
+# Nothing here is real. smoke.json has the pane run tests/fake_boxd.ts in the helper's place (three made-up
+# boxes on a port of its own, their homes in the temporary folder) and show the agents of tests/agents.json,
+# which can never be started or written to. No step sends a chat message.
+size 1200 760
+ready
+run "bun boxes/tests/fake_boxd.ts scene fleet"
+plugins load boxes
+plugins run plugin.boxes.open
+zoom
+plugins expect "2 of 3 online"
+
+# Status: the board, its numbers, its firmware, its signal over six hours, what happened last.
+plugins expect "Signal, last 6 hours"
+plugins expect "Recent events"
+wait 1500
+shot status
+
+# Chat: the conversation of the box's agent. Tab leaves the composer for the next view.
+key Tab
+plugins expect "Why did it drop off Wi-Fi this morning?"
+plugins expect "Open its pane"
+wait 1500
+shot chat
+
+# Control: the wire and the command line. A command that changes the board asks first; Esc cancels it.
+key Tab
+plugins expect "Events and replies over MQTT"
+wait 2500
+shot control
+type "c"
+type "GPIO WRITE 5 1"
+key Enter
+plugins expect "It changes something on the board."
+shot control-confirm
+key Escape
+key Escape
+type "d"
+wait 600
+shot control-form
+key Escape
+type "w"
+wait 600
+shot control-menu
+key Escape
+
+# Protocols: the cards an agent wrote, the selected one as its report.
+key Tab
+plugins expect "Wired remote bus"
+plugins expect "Open report"
+wait 1500
+shot protocols
+
+# Work: the journal of what its agent did, then its notebook.
+key Tab
+plugins expect "Why did it drop off Wi-Fi this morning?"
+wait 1000
+shot work
+key Right
+plugins expect "The box on the desk"
+shot work-notebook
+
+# Files: the home folder as a tree, and the newest photos of its camera folder.
+key Tab
+plugins expect "Copy path"
+plugins expect "NOTES.md"
+wait 1500
+shot files

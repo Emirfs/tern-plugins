@@ -79,6 +79,8 @@ export interface DeviceLinkOptions {
   seen(deviceId: string, body: Record<string, unknown>): void;
   /** A broker connection changed state. */
   brokerStatus?(status: BrokerStatus[]): void;
+  /** A request that goes out (`tx`), the board's answer to it (`rx`) or why none came (`error`). */
+  traffic?(deviceId: string, kind: "tx" | "rx" | "error", body: Record<string, unknown>): void;
 }
 
 interface Pending {
@@ -174,6 +176,15 @@ export class DeviceLink {
       );
     }, timeoutMs);
     this.#pending.set(id, { deviceId, resolve, reject, timer });
+    const tap = this.#options.traffic;
+    if (tap) {
+      tap(deviceId, "tx", message);
+      // A branch of its own: the caller still gets the rejection.
+      promise.then(
+        (data) => tap(deviceId, "rx", data),
+        (error: unknown) => tap(deviceId, "error", { error: error instanceof Error ? error.message : String(error) }),
+      );
+    }
     let sent = 0;
     for (const client of this.#clients) if (client.publish(topic, envelope)) sent++;
     if (sent === 0) this.#settle(id)?.reject(new Error("No MQTT broker is connected right now."));

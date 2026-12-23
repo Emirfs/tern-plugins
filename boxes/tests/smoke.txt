@@ -1,7 +1,0 @@
-# The pane starts its helper and draws what the helper says, in a headless Tern:
-# lune run scripts/scenes.luau boxes
-# smoke.json gives the helper a port of its own and stops it afterwards.
-size 1200 760
-plugins run plugin.boxes.open
-plugins expect "none yet"
-plugins expect "no broker"

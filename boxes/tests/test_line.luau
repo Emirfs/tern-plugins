@@ -49,3 +49,36 @@ do
 	local wide = Line.new("a😀")
 	check.eq(Line.caret(wide), 3, "a character outside the basic plane counts two units")
 end
+
+-- A text of several lines: the chat's composer
+do
+	local draft = Line.new("", true)
+	Line.key(draft, "paste", "first\r\nsecond line\n\tthird")
+	check.eq(draft.text, "first\nsecond line\n  third", "pasted lines stay lines; a tab becomes spaces")
+	check.eq(Line.key(draft, "up", nil), true, "up moves to the line above")
+	check.eq(draft.cursor, #"first\nsecond ", "keeping its column")
+	Line.key(draft, "home", nil)
+	check.eq(draft.cursor, #"first\n", "home is the start of this line")
+	Line.key(draft, "end", nil)
+	check.eq(draft.cursor, #"first\nsecond line", "end is the end of this line")
+	Line.key(draft, "up", nil)
+	check.eq(draft.cursor, #"first", "a shorter line above: its end")
+	check.eq(Line.key(draft, "up", nil), false, "up on the first line is no editing key: the pane moves on")
+	Line.key(draft, "down", nil)
+	Line.key(draft, "down", nil)
+	check.eq(Line.key(draft, "down", nil), false, "nor is down on the last")
+	Line.insert(draft, "\n")
+	check.eq(draft.text, "first\nsecond line\n  thi\nrd", "a line break goes in at the caret")
+
+	local wide = Line.new("ışık\nab", true)
+	Line.key(wide, "up", nil)
+	check.eq(string.sub(wide.text, 1, wide.cursor), "ış", "a column counts characters, not bytes")
+
+	Line.set(wide, "new")
+	check.same({ wide.text, wide.cursor }, { "new", 3 }, "set replaces the text and puts the caret at its end")
+	local one = Line.new("a")
+	Line.insert(one, "b\nc")
+	check.eq(one.text, "ab c", "one line stays one line")
+	check.eq(Line.key(one, "enter", "\r"), false, "a control character is never typed in")
+	check.eq(Line.key(one, "up", nil), false, "one line has no line above")
+end

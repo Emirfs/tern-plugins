@@ -1,101 +1,88 @@
 --!strict
 -- The `panel` block and the host half's link to the helper.
 --
--- One `lib/client` follows the helper's state by long poll for as long as the plugin is loaded; every
--- open pane draws from that one state, and the window half asks through `cx.hosts:send`.
+-- One `lib/client` follows the helper's state by long poll for as long as the plugin is loaded; every open
+-- pane draws from that one state, and the window half asks through `cx.hosts:send`. What a view shows beyond
+-- the state (a box's home, its wire, its signal's history) is read from the helper while that view shows.
 --
--- A pane takes text and asks for confirmation in itself: an `input` node the block edits from its `key`
--- handler, and a confirm card with Cancel (esc) and the action (enter). Both are part of the view, so
--- they work in every replica of the pane (another window, the web client, the phone), which Tern's
--- window pickers (`cx:prompt`, `cx:pick`) do not.
+-- The pane is one page: the boxes on the left, the selected box on the right in six views (`ui/`). It takes
+-- text itself: `input` and `editor` nodes the block edits from its `key` handler. Anything that changes a
+-- board is shown first, exactly as it will be sent, and sent once after enter.
 --
--- Anything that changes a board is shown first, exactly as it will be sent, and sent once after enter.
---
--- Keys: up/down select a box; the letters on the detail card's buttons act on it; esc backs out.
+-- A box's agent lives in a Tern pane, and agents are reached through a window: the window half reports the
+-- agents it sees and their conversations (`op = "agents"`), and takes from the same answer what this half
+-- wants done there (start an agent, hand it a message, stop its turn, show its pane).
 
+local Chat = require("./lib/chat")
+local ChatView = require("./ui/chat")
 local Client = require("./lib/client")
+local Control = require("./ui/control")
+local Home = require("./ui/home")
+local Kit = require("./ui/kit")
 local Line = require("./lib/line")
+local Model = require("./lib/model")
+local Page = require("./ui/page")
+local Status = require("./ui/status")
 local View = require("./lib/view")
 
-type Device = View.Device
-type State = View.State
+type Device = Model.Device
+type State = Model.State
+type Pane = Model.Pane
+type Args = { [string]: any }
+type Done = (data: any) -> ()
 
 local ui = tern.ui
 
 local TICK_MS = 1000
 local EVENTS_STEP = 50
 local EVENTS_MAX = 500
-
-type Prompt = {
-	act: string,
-	box: string,
-	title: string,
-	hint: string,
-	line: Line.Line,
-}
-type Confirm = {
-	act: string,
-	box: string,
-	title: string,
-	-- Exactly what will be sent, line by line.
-	lines: { string },
-	note: string?,
-	go: string,
-	stay: string,
-	danger: boolean,
-	op: string,
-	args: { [string]: any },
-	busy: string,
-	timeout_ms: number?,
-	done: (data: any) -> (),
-}
-type Choice = { label: string, detail: string?, value: any }
-type Pick = { act: string, box: string, title: string, items: { Choice }, index: number }
-type Notice = { level: "error" | "info", text: string }
-type Result = { title: string, lines: { string } }
-
-type Args = { [string]: any }
-type Done = (data: any) -> ()
--- A change to a board, as the confirmation needs it.
-type Change = {
-	act: string,
-	device: Device,
-	title: string,
-	lines: { string },
-	note: string?,
-	go: string,
-	op: string,
-	args: Args,
-	busy: string,
-	done: Done,
-}
-
-type Pane = {
-	cx: BlockCx,
-	selected: string?,
-	-- A box to select once the state names it (a launch argument, `open(box)`).
-	want: string?,
-	prompt: Prompt?,
-	confirm: Confirm?,
-	pick: Pick?,
-	-- The call this pane waits for.
-	busy: string?,
-	notice: Notice?,
-	result: Result?,
-	more: { box: string, events: { View.Event } }?,
-}
+-- A pane this wide shows the boxes beside the selected one; a narrower one folds them into a select.
+local WIDE_COLS = 170
+-- How old what was read from the helper may get while its view shows, in ms.
+local FRESH = { home = 15000, card = 30000, journal = 15000, doc = 15000, signal = 60000, releases = 60000, wire = 2000 }
+local PHOTOS_SHOWN = 6
+local PHOTO_BYTES = 4 * 1024 * 1024
+local PHOTO_MIME: { [string]: string } = { jpg = "image/jpeg", jpeg = "image/jpeg", png = "image/png", webp = "image/webp", gif = "image/gif" }
+-- A window that reported its agents this recently is there to reach agents through.
+local WINDOW_FRESH_MS = 8000
+-- How long a window has to say what it did with a job before the job counts as lost.
+local JOB_LEASE_MS = 20000
+local COMMANDS_KEPT = 50
 
 local state: State? = nil
 local panes: { [number]: Pane } = {}
 local ticking = false
+-- What was read about each box, by id.
+local boxes: { [string]: Model.BoxData } = {}
+local faults: { [string]: Model.FaultInfo } = {}
+local faults_asked = false
 
-local function with(node: Node, props: { [string]: any }): Node
-	local p: { [string]: any } = node.p or {}
-	for k, v in props do
-		p[k] = v
+-- Agents: what each window last listed, each box's agent, and what waits for a window to do.
+type Job = {
+	id: string,
+	kind: string,
+	box: string?,
+	-- The pane (of this block) that asked, to tell it how it went.
+	from: number,
+	pane: number?,
+	text: string?,
+	name: string?,
+	cwd: string?,
+	prompt: string?,
+	command: string?,
+	at: number,
+	taken_at: number?,
+}
+local windows: { [string]: { at: number, agents: { Chat.Agent } } } = {}
+local talks: { [string]: Model.Talk } = {}
+local jobs: { Job } = {}
+local job_seq = 0
+local memory: { [string]: Chat.Memory } = {}
+do
+	local ok, kept = pcall(tern.kv.get, "agents")
+	if ok and type(kept) == "table" then
+		memory = kept
 	end
-	node.p = p
-	return node
 end
 
 local function trim(text: string): string
@@ -120,6 +107,30 @@ local function render_all()
 	end
 end
 
+local function device_of(id: string?): Device?
+	if state and id then
+		for _, device in state.devices do
+			if device.id == id then
+				return device
+			end
+		end
+	end
+	return nil
+end
+
+local function data_of(id: string): Model.BoxData
+	local data = boxes[id]
+	if not data then
+		data = Model.box_data()
+		boxes[id] = data
+	end
+	return data
+end
+
+local function shown_boxes(pane: Pane): { Device }
+	return if state then View.filter(state.devices, pane.filter.text) else {}
+end
+
 local function settle_selection(pane: Pane)
 	local s = state
 	if not s then
@@ -132,12 +143,13 @@ local function settle_selection(pane: Pane)
 	if wanted then
 		pane.selected = wanted.id
 	end
-	for _, device in s.devices do
+	local shown = shown_boxes(pane)
+	for _, device in shown do
 		if device.id == pane.selected then
 			return
 		end
 	end
-	pane.selected = if s.devices[1] then s.devices[1].id else nil
+	pane.selected = if shown[1] then shown[1].id elseif s.devices[1] then s.devices[1].id else nil
 end
 
 local client = Client.new({
@@ -172,6 +184,15 @@ local client = Client.new({
 	windows = tern.runtime.os == "windows",
 	on_state = function(next_state)
 		state = next_state
+		local there: { [string]: boolean } = {}
+		for _, device in next_state.devices do
+			there[device.id] = true
+		end
+		for id in boxes do
+			if not there[id] then
+				boxes[id] = nil
+			end
+		end
 		for _, pane in panes do
 			settle_selection(pane)
 		end
@@ -180,11 +201,155 @@ local client = Client.new({
 	on_change = render_all,
 })
 
--- Relative times keep counting while a pane is open.
+-- Reads something from the helper into `slot` unless it is on its way or fresh enough. What was read
+-- before stays on screen while the next read runs, and when that one fails.
+local function load<T>(slot: Model.Loaded<T>, fresh_ms: number, op: string, args: Args, shape: (data: any) -> T?)
+	if slot.loading or client.problem then
+		return
+	end
+	local at = slot.at
+	if at and tern.now() - at < fresh_ms then
+		return
+	end
+	slot.loading = true
+	client.rpc(op, args, function(data, err)
+		slot.loading = false
+		slot.at = tern.now()
+		local value = if err then nil else shape(data)
+		if value ~= nil then
+			slot.value, slot.error = value, nil
+		elseif slot.value == nil then
+			slot.error = err or `The helper's answer to "{op}" was not what the pane reads.`
+		end
+		render_all()
+	end)
+end
+
+local function table_or_nil(data: any): any
+	return if type(data) == "table" then data else nil
+end
+
+-- Has what was read about a box read again the next time its view draws.
+local function stale(id: string)
+	local data = boxes[id]
+	if not data then
+		return
+	end
+	data.home.at, data.signal.at, data.wire.at, data.releases.at = nil, nil, nil, nil
+	for _, group in { data.cards, data.journal, data.docs } :: { { [string]: Model.Loaded<any> } } do
+		for _, slot in group do
+			slot.at = nil
+		end
+	end
+end
+
+-- Sends the pictures of a home's newest photos to the pane.
+local function load_photos(pane: Pane, data: Model.BoxData, home: Model.Home)
+	for i = 1, math.min(#home.photos, PHOTOS_SHOWN) do
+		local photo = home.photos[i]
+		local mime = PHOTO_MIME[string.lower(string.match(photo.name, "%.(%w+)$") or "")]
+		if mime and not data.blobs[photo.path] and photo.size <= PHOTO_BYTES then
+			local ok, bytes = pcall(tern.fs.read, photo.path, PHOTO_BYTES)
+			if ok and type(bytes) == "string" and #bytes > 0 then
+				data.blobs[photo.path] = pane.cx:blob(bytes, mime)
+			else
+				-- Not asked for again on every draw.
+				data.blobs[photo.path] = ""
+			end
+		end
+	end
+end
+
+-- Asks the helper for what the pane's view shows and does not have, or has had for too long.
+local function need(pane: Pane)
+	local device = device_of(pane.selected)
+	if not device then
+		return
+	end
+	if not faults_asked and not client.problem then
+		faults_asked = true
+		client.rpc("faults", {}, function(data, err)
+			if not err and type(data) == "table" and type(data.faults) == "table" then
+				faults = data.faults
+				render_all()
+			else
+				faults_asked = false
+			end
+		end)
+	end
+	local id = device.id
+	local data = data_of(id)
+	local view = pane.view
+	-- The overview also counts the protocol cards for their tab.
+	local home_views = view == "protocols" or view == "work" or view == "files"
+	if device.home then
+		load(data.home, if home_views then FRESH.home else 10 * FRESH.home, "home", { box = id }, table_or_nil)
+	end
+	local home = data.home.value
+	if view == "status" then
+		load(data.signal, FRESH.signal, "history", { box = id, hours = 6 }, table_or_nil)
+		if state and state.releasesDir then
+			load(data.releases, FRESH.releases, "releases", { box = id }, function(answer)
+				return if type(answer) == "table" and type(answer.releases) == "table" then answer.releases else nil
+			end)
+		end
+	elseif view == "control" then
+		load(data.wire, FRESH.wire, "traffic", { box = id, limit = 300 }, function(answer)
+			return if type(answer) == "table" and type(answer.lines) == "table" then answer else nil
+		end)
+	elseif view == "protocols" and home then
+		local card = Home.card(pane, id, home)
+		if card then
+			local slot = data.cards[card.id]
+			if not slot then
+				slot = { loading = false }
+				data.cards[card.id] = slot
+			end
+			load(slot, FRESH.card, "card", { box = id, id = card.id }, table_or_nil)
+		end
+	elseif view == "work" and home then
+		if pane.work == "journal" then
+			local day = Home.day(pane, id, home)
+			if day then
+				local slot = data.journal[day]
+				if not slot then
+					slot = { loading = false }
+					data.journal[day] = slot
+				end
+				load(slot, FRESH.journal, "journal", { box = id, day = day }, table_or_nil)
+			end
+		else
+			local name = Model.WORK_FILES[pane.work]
+			local slot = data.docs[name]
+			if not slot then
+				slot = { loading = false }
+				data.docs[name] = slot
+			end
+			load(slot, FRESH.doc, "document", { box = id, name = name }, table_or_nil)
+		end
+	elseif view == "files" and home then
+		load_photos(pane, data, home)
+	end
+end
+
+-- Relative times keep counting, and what a view shows is read again, while a pane is open.
 local function tick()
 	if next(panes) == nil then
 		ticking = false
 		return
+	end
+	local now = tern.now()
+	-- A job no window answered for is lost: its pane hears so.
+	for i = #jobs, 1, -1 do
+		local job = jobs[i]
+		if now - (job.taken_at or job.at) > JOB_LEASE_MS then
+			table.remove(jobs, i)
+			local talk = job.box and talks[job.box]
+			if talk and (job.kind == "ask" or job.kind == "start") then
+				talk.sending = false
+				talk.note = { tone = "error", text = "Not sent: no Tern window took the message. Is the plugin's window half loaded?" }
+			end
+		end
 	end
 	render_all()
 	tern.timer(TICK_MS, function()
@@ -193,32 +358,17 @@ local function tick()
 end
 
 ---------------------------------------------------------------------------
--- Acting on a box
-
-local function device_of(id: string?): Device?
-	if state and id then
-		for _, device in state.devices do
-			if device.id == id then
-				return device
-			end
-		end
-	end
-	return nil
-end
+-- Telling the person
 
 local function say(pane: Pane, level: "error" | "info", text: string)
 	pane.notice = { level = level, text = text }
 end
 
-local function focus(pane: Pane, id: string?)
-	pane.cx:frame({ { "focus", if id then id else tern.json.null } :: { any } })
-end
-
 local function close_layers(pane: Pane)
-	if pane.prompt then
-		focus(pane, nil)
+	pane.form, pane.pick, pane.confirm, pane.menu = nil, nil, nil, nil
+	if pane.focus == "form" then
+		pane.focus = nil
 	end
-	pane.prompt, pane.confirm, pane.pick = nil, nil, nil
 end
 
 -- One call to the helper; its error, if any, lands in the pane.
@@ -238,163 +388,618 @@ local function call(pane: Pane, busy: string, op: string, args: Args, timeout_ms
 	end, timeout_ms)
 end
 
--- A call for action `act` on box `id`, refused here when the box does not allow it now (it may have
--- gone offline since the action was chosen).
-local function box_call(pane: Pane, act: string, id: string, busy: string, op: string, args: Args, timeout_ms: number?, done: Done)
-	local device = device_of(id)
-	if not device then
+-- A call that needs the board: refused here when the box is offline (it may have gone since the action
+-- was chosen), and the wire is read again once the board answered.
+local function board_call(pane: Pane, device: Device, busy: string, op: string, args: Args, timeout_ms: number?, done: Done)
+	local fresh = device_of(device.id)
+	if not fresh then
 		return say(pane, "error", "That box is no longer in the list.")
 	end
-	local refusal = View.refusal(device, act, os.time())
-	if refusal then
-		return say(pane, "error", refusal)
+	local offline = View.offline_reason(fresh, os.time())
+	if offline then
+		return say(pane, "error", offline)
 	end
-	call(pane, busy, op, args, timeout_ms, done)
+	pane.busy = busy
+	pane.notice = nil
+	client.rpc(op, args, function(data, err)
+		pane.busy = nil
+		local kept = boxes[device.id]
+		if kept then
+			kept.wire.at = nil
+		end
+		if err then
+			say(pane, "error", err)
+		else
+			done(data)
+		end
+		if panes[pane.cx.pane] == pane then
+			pane.cx:render()
+		end
+	end, timeout_ms or 60000)
 end
 
-local function show(pane: Pane, title: string, data: any)
-	local lines = View.reply_lines(data)
-	pane.result = { title = title, lines = if #lines > 0 then lines else { "(the board sent no data)" } }
+-- A question before something changes a board: nothing is sent until enter.
+local function confirm(pane: Pane, device: Device, c: { title: string, lines: { string }, note: string?, go: string, stay: string?, danger: boolean?, board: boolean?, run: () -> () })
+	pane.form, pane.pick, pane.menu = nil, nil, nil
+	pane.focus = nil
+	pane.confirm = {
+		box = device.id,
+		title = c.title,
+		lines = c.lines,
+		note = c.note,
+		go = c.go,
+		stay = c.stay or "Cancel",
+		danger = c.danger == true,
+		board = c.board ~= false,
+		run = c.run,
+	}
 end
 
-local function ask(pane: Pane, act: string, device: Device, title: string, hint: string, value: string?)
-	pane.prompt = { act = act, box = device.id, title = title, hint = hint, line = Line.new(value) }
-	focus(pane, "dock.prompt.line")
+local function form(pane: Pane, f: { id: string, box: string?, title: string, note: string?, go: string, fields: { { id: string, label: string, hint: string?, placeholder: string?, secret: boolean?, mono: boolean?, value: string? } }, submit: (values: { [string]: string }) -> () })
+	close_layers(pane)
+	local fields: { Model.Field } = {}
+	for _, field in f.fields do
+		table.insert(fields, {
+			id = field.id,
+			label = field.label,
+			hint = field.hint,
+			placeholder = field.placeholder,
+			secret = field.secret,
+			mono = field.mono,
+			line = Line.new(field.value),
+		})
+	end
+	pane.form = { id = f.id, box = f.box, title = f.title, note = f.note, fields = fields, at = 1, go = f.go, submit = f.submit }
+	pane.focus = "form"
 end
 
-local function wifi_read(pane: Pane, act: string, device: Device, op: string, busy: string, title: string)
-	box_call(pane, act, device.id, busy, "request", { box = device.id, message = { type = "wifi", op = op } }, 60000, function(data)
-		show(pane, title, data)
+local function open_file(pane: Pane, path: string?)
+	if path then
+		pane.cx:open(path)
+	else
+		say(pane, "error", "There is no file to open yet.")
+	end
+end
+
+-- Hands something to a Tern window to do: agents are reached only from there.
+local function queue(pane: Pane, job: { kind: string, box: string?, pane: number?, text: string?, name: string?, cwd: string?, prompt: string?, command: string? }): boolean
+	local fresh = false
+	for _, window in windows do
+		fresh = fresh or tern.now() - window.at < WINDOW_FRESH_MS
+	end
+	if not fresh then
+		return false
+	end
+	job_seq += 1
+	table.insert(jobs, {
+		id = `{os.time()}-{job_seq}`,
+		kind = job.kind,
+		box = job.box,
+		from = pane.cx.pane,
+		pane = job.pane,
+		text = job.text,
+		name = job.name,
+		cwd = job.cwd,
+		prompt = job.prompt,
+		command = job.command,
+		at = tern.now(),
+	})
+	return true
+end
+
+local NO_WINDOW = "No Tern window answers: agents and terminals are reached through a window, and the plugin's window half is not running."
+
+---------------------------------------------------------------------------
+-- A box's agent
+
+local function talk_of(id: string): Model.Talk
+	local talk = talks[id]
+	if not talk then
+		talk = { messages = {}, at = 0, sending = false }
+		talks[id] = talk
+	end
+	return talk
+end
+
+local function send_chat(pane: Pane, device: Device)
+	local draft = Model.draft(pane, device.id)
+	local text = trim(draft.text)
+	local talk = talk_of(device.id)
+	if text == "" or talk.sending then
+		return
+	end
+	local home = device.home
+	if not home then
+		talk.note = { tone = "error", text = `{device.label} has no home folder yet, so its agent has nowhere to work.` }
+		return
+	end
+	local agent = talk.agent
+	local queued: boolean
+	if agent and agent.state ~= "exited" then
+		queued = queue(pane, { kind = "ask", box = device.id, pane = agent.pane, text = text })
+	else
+		local kept = memory[device.id]
+		local session = kept and kept.session
+		local there = session ~= nil and tern.fs.exists(session)
+		local start = Chat.start(kept, Chat.briefing(device, home, device.port), text, there)
+		queued = queue(pane, { kind = "start", box = device.id, name = device.label, cwd = home, prompt = start.prompt, command = start.command })
+	end
+	if queued then
+		talk.sending, talk.note = true, nil
+	else
+		talk.note = { tone = "error", text = NO_WINDOW }
+	end
+end
+
+-- What a window did with a job.
+local function job_done(job: Job, result: { [string]: any })
+	local pane = panes[job.from]
+	local device = device_of(job.box)
+	local label = if device then device.label else "The box"
+	local failed = if type(result.error) == "string" then result.error else nil
+	if job.kind == "ask" or job.kind == "start" then
+		local talk = talk_of(job.box or "")
+		talk.sending = false
+		local outcome = if failed then "failed" elseif job.kind == "start" then "started" else tostring(result.status)
+		local text, tone = Chat.outcome_words(outcome, label, failed)
+		talk.note = { tone = tone, text = text }
+		if outcome == "started" or outcome == "accepted" or outcome == "queued" then
+			if pane and job.box then
+				Line.set(Model.draft(pane, job.box), "")
+			end
+			if job.kind == "start" and type(result.pane) == "number" and job.box then
+				local kept: Chat.Memory = memory[job.box] or {}
+				kept.pane = result.pane
+				memory[job.box] = kept
+				pcall(tern.kv.set, "agents", memory)
+			end
+		end
+	elseif failed and pane then
+		say(pane, "error", failed)
+	end
+end
+
+-- Takes in what window `key` sees of the agents and answers with what it should watch and do.
+local function agents_seen(key: string, data: Args): Args
+	local now = tern.now()
+	local listed: { Chat.Agent } = {}
+	for _, raw in if type(data.agents) == "table" then data.agents else {} do
+		if type(raw) == "table" and type(raw.pane) == "number" and type(raw.state) == "string" then
+			table.insert(listed, {
+				pane = raw.pane,
+				state = raw.state,
+				cwd = if type(raw.cwd) == "string" then raw.cwd else "",
+				command = if type(raw.command) == "string" then raw.command else nil,
+				model = if type(raw.model) == "string" then raw.model else nil,
+				last = if type(raw.last) == "string" then raw.last else nil,
+				session = if type(raw.session) == "string" and raw.session ~= "" then raw.session else nil,
+				error = if type(raw.error) == "string" then raw.error else nil,
+			})
+		end
+	end
+	windows[key] = { at = now, agents = listed }
+	for other, window in windows do
+		if now - window.at > 4 * WINDOW_FRESH_MS then
+			windows[other] = nil
+		end
+	end
+	for _, result in if type(data.results) == "table" then data.results else {} do
+		for i, job in jobs do
+			if type(result) == "table" and job.id == result.id then
+				table.remove(jobs, i)
+				job_done(job, result)
+				break
+			end
+		end
+	end
+	local all: { Chat.Agent } = {}
+	for _, window in windows do
+		table.move(window.agents, 1, #window.agents, #all + 1, all)
+	end
+	local changed = false
+	local devices: { Device } = if state then state.devices else {}
+	for _, device in devices do
+		local talk = talk_of(device.id)
+		local agent = Chat.match(all, device.home, memory[device.id])
+		talk.agent, talk.at = agent, now
+		if agent then
+			local kept: Chat.Memory = memory[device.id] or {}
+			local session = agent.session or kept.session
+			local command = agent.command or kept.command
+			if kept.pane ~= agent.pane or kept.session ~= session or kept.command ~= command then
+				memory[device.id] = { pane = agent.pane, session = session, command = command }
+				changed = true
+			end
+			local said = type(data.transcripts) == "table" and data.transcripts[tostring(agent.pane)]
+			if type(said) == "table" then
+				local messages: { Chat.Message } = {}
+				for _, m in said do
+					if type(m) == "table" and type(m.role) == "string" and type(m.text) == "string" then
+						table.insert(messages, { role = m.role, text = m.text, tools = if type(m.tools) == "table" then m.tools else {} })
+					end
+				end
+				talk.messages = messages
+				talk.read = true
+			elseif said == false then
+				-- The window could not read it.
+				talk.read = true
+			end
+		else
+			talk.messages = {}
+			talk.read = nil
+		end
+	end
+	if changed then
+		pcall(tern.kv.set, "agents", memory)
+	end
+	-- The conversations to read next time: of the boxes whose Chat view shows.
+	local watch: { number } = {}
+	local chatting = false
+	for _, pane in panes do
+		if pane.view == "chat" and pane.selected then
+			chatting = true
+			local agent = talk_of(pane.selected).agent
+			if agent and not table.find(watch, agent.pane) then
+				table.insert(watch, agent.pane)
+			end
+		end
+	end
+	-- A job goes to the window that lists its pane, or to whichever asks first when it names none.
+	local mine: { Job } = {}
+	for _, job in jobs do
+		if not job.taken_at then
+			local theirs = job.pane == nil
+			for _, agent in listed do
+				theirs = theirs or agent.pane == job.pane
+			end
+			if theirs then
+				job.taken_at = now
+				table.insert(mine, job)
+			end
+		end
+	end
+	render_all()
+	return {
+		ok = true,
+		watch = tern.json.array(watch),
+		jobs = tern.json.array(mine),
+		chatting = chatting,
+		session = Chat.SESSION,
+		last = Chat.MESSAGES,
+		homes = if state then state.homesDir else nil,
+	}
+end
+
+---------------------------------------------------------------------------
+-- Acting on a box
+
+local function send_command(pane: Pane, device: Device, cmd: string)
+	board_call(pane, device, `Sending "{cmd}" to {device.label}…`, "command", { box = device.id, cmd = cmd }, 60000, function()
+		if pane.view ~= "control" then
+			say(pane, "info", `{device.label} answered "{cmd}": its reply is on the wire in Control.`)
+		end
 	end)
 end
 
--- What each action does once the box allows it.
-local begin: { [string]: (pane: Pane, device: Device) -> () } = {
-	["read-status"] = function(pane, device)
-		box_call(pane, "read-status", device.id, `Reading the status of {device.label}…`, "status", { box = device.id }, 60000, function(data)
-			local shown: { [string]: any } = {}
-			if type(data) == "table" then
-				shown = { ESP = data.esp, STM32 = if data.stmError then "did not answer: " .. tostring(data.stmError) else data.stm }
-			end
-			show(pane, `Status of {device.label}, read now`, shown)
-		end)
-	end,
-	["send-command"] = function(pane, device)
-		ask(pane, "send-command", device, `Command for {device.label}`, "STATUS · STM STATUS · GPIO LIST · PING 1 · STM RF STATUS …")
-	end,
-	["show-text-on-display"] = function(pane, device)
-		local rows = View.DISPLAY_ROWS - View.DISPLAY_FIRST_ROW
-		local hint = `up to {rows} rows of {View.DISPLAY_COLUMNS} characters, | between rows`
-		ask(pane, "show-text-on-display", device, `Text for the display of {device.label}`, hint)
-	end,
-	["list-wifi"] = function(pane, device)
-		wifi_read(pane, "list-wifi", device, "list", `Reading the saved networks of {device.label}…`, `Saved Wi-Fi networks of {device.label}`)
-	end,
-	["scan-wifi"] = function(pane, device)
-		wifi_read(pane, "scan-wifi", device, "scan", `{device.label} is scanning for networks…`, `Wi-Fi networks {device.label} sees`)
-	end,
-	["use-wifi-network"] = function(pane, device)
-		ask(pane, "use-wifi-network", device, `Saved network {device.label} switches to`, "its name (SSID)")
-	end,
-	["forget-wifi-network"] = function(pane, device)
-		ask(pane, "forget-wifi-network", device, `Saved network {device.label} forgets`, "its name (SSID)")
-	end,
-	["take-photo"] = function(pane, device)
-		box_call(pane, "take-photo", device.id, `{device.label} is taking a photo…`, "camera", { box = device.id }, 180000, function(data)
-			if type(data) ~= "table" or type(data.path) ~= "string" then
-				return say(pane, "error", "The helper saved no photo.")
-			end
-			pane.result = {
-				title = `Photo from {device.label}`,
-				lines = { data.path, `{data.width or "?"}×{data.height or "?"} · {View.size(data.size)}` },
-			}
-			pane.cx:open(data.path)
-		end)
-	end,
-	["update-firmware"] = function(pane, device)
-		if state and not state.signingKey then
-			return say(pane, "error", `No firmware signing key is stored, so no update can be signed: give its PEM file in "Boxes: settings".`)
+-- A typed command line: read-only ones go out at once, one that changes the board asks first.
+local function submit_command(pane: Pane, device: Device)
+	local cmd = trim(pane.command.text)
+	if cmd == "" then
+		return
+	end
+	local offline = View.offline_reason(device, os.time())
+	if offline then
+		return say(pane, "error", offline)
+	end
+	-- The helper knows the firmware's command list: which lines it accepts and which only read.
+	call(pane, `Checking "{cmd}"…`, "classify", { cmd = cmd }, nil, function(data)
+		if type(data) ~= "table" or data.allowed ~= true then
+			return say(pane, "error", `The board does not accept "{cmd}".`)
 		end
-		call(pane, `Reading the releases for {device.label}…`, "releases", { box = device.id }, nil, function(data)
-			local releases = if type(data) == "table" and type(data.releases) == "table" then data.releases else {}
-			if #releases == 0 then
-				local where = if state and state.releasesDir
-					then ` in {state.releasesDir}`
-					else `: no releases folder is set (command "Boxes: settings")`
-				return say(pane, "info", `No firmware release fits {device.label}{where}.`)
+		if pane.sent[#pane.sent] ~= cmd then
+			table.insert(pane.sent, cmd)
+			while #pane.sent > COMMANDS_KEPT do
+				table.remove(pane.sent, 1)
 			end
-			local items: { Choice } = {}
-			for _, release in releases do
-				table.insert(items, {
+		end
+		pane.sent_at = nil
+		Line.set(pane.command, "")
+		if data.readOnly == true then
+			return send_command(pane, device, cmd)
+		end
+		confirm(pane, device, {
+			title = `Send this command to {device.label}?`,
+			lines = { cmd },
+			note = "It changes something on the board.",
+			go = "Send",
+			run = function()
+				send_command(pane, device, cmd)
+			end,
+		})
+	end)
+end
+
+local function wifi_read(pane: Pane, device: Device, op: string, busy: string)
+	board_call(pane, device, busy, "request", { box = device.id, message = { type = "wifi", op = op } }, 60000, function() end)
+end
+
+local function wifi_form(pane: Pane, device: Device, op: string, title: string, note: string, go: string, with_password: boolean)
+	local fields = { { id = "ssid", label = "Network name (SSID)", placeholder = "as the box has it saved", value = nil :: string?, secret = nil :: boolean?, hint = nil :: string? } }
+	if with_password then
+		fields[1].placeholder = "the network's name"
+		table.insert(fields, { id = "pass", label = "Password", placeholder = "empty for an open network", secret = true, hint = "It goes to the board in an encrypted envelope and is kept nowhere else." })
+	end
+	form(pane, {
+		id = "wifi-" .. op,
+		box = device.id,
+		title = title,
+		go = "Next",
+		fields = fields,
+		submit = function(values)
+			local ssid = trim(values.ssid)
+			if ssid == "" then
+				return say(pane, "error", "A network needs its name.")
+			end
+			local message: Args = { type = "wifi", op = op, ssid = ssid }
+			if with_password and values.pass ~= "" then
+				message.pass = values.pass
+			end
+			confirm(pane, device, {
+				title = title .. "?",
+				lines = { `wifi {op} "{ssid}"` .. (if message.pass then " with the password as typed" else "") },
+				note = note,
+				go = go,
+				run = function()
+					board_call(pane, device, `{device.label}: wifi {op} "{ssid}"…`, "request", { box = device.id, message = message }, 60000, function()
+						say(pane, "info", `{device.label} took it: wifi {op} "{ssid}".`)
+					end)
+				end,
+			})
+		end,
+	})
+end
+
+local function pick_release(pane: Pane, device: Device)
+	if state and not state.signingKey then
+		return say(pane, "error", `No firmware signing key is stored, so no update can be signed: give its PEM file in "Boxes: settings".`)
+	end
+	local pick: Model.Pick = {
+		id = "release",
+		box = device.id,
+		title = `Firmware for {device.label}`,
+		items = {},
+		at = 1,
+		loading = "Reading the releases…",
+		empty = if state and state.releasesDir
+			then `No firmware release in {state.releasesDir} fits {device.label}.`
+			else `No releases folder is set (command "Boxes: settings").`,
+		choose = function(choice)
+			local release = choice.value
+			confirm(pane, device, {
+				title = `Update the {release.kind} firmware of {device.label}?`,
+				lines = { `{release.kind} {release.target} {release.version} ({View.size(release.size)})`, tostring(release.path) },
+				note = "The box restarts into the new firmware; a failed update goes back to the last good one where the board can.",
+				go = "Update",
+				run = function()
+					local args = { box = device.id, kind = release.kind, path = release.path, version = release.version }
+					board_call(pane, device, `Starting the update of {device.label}…`, "firmware", args, 60000, function()
+						say(pane, "info", `The update of {device.label} started; its progress shows under Firmware.`)
+					end)
+				end,
+			})
+		end,
+	}
+	close_layers(pane)
+	pane.pick = pick
+	client.rpc("releases", { box = device.id }, function(data, err)
+		if pane.pick ~= pick then
+			return
+		end
+		pick.loading = nil
+		if err then
+			pane.pick = nil
+			say(pane, "error", err)
+		else
+			local running = View.running(device)
+			for i, release in if type(data) == "table" and type(data.releases) == "table" then data.releases else {} do
+				local now = running[release.kind]
+				table.insert(pick.items, {
+					id = "r" .. i,
 					label = `{release.kind} {release.target} {release.version}`,
-					detail = `{View.size(release.size)} · {release.path}`,
+					detail = (if View.newer(release.version, now) then "newer" elseif now == release.version then "running now" else "not newer")
+						.. ` · {View.size(release.size)}`,
+					icon = "cpu",
 					value = release,
 				})
 			end
-			pane.pick = { act = "update-firmware", box = device.id, title = `Firmware for {device.label}`, items = items, index = 1 }
+		end
+		render_all()
+	end)
+end
+
+local function pick_board(pane: Pane, device: Device)
+	local items: { Model.Choice } = {}
+	for _, board in View.BOARDS do
+		table.insert(items, { id = board, label = View.BOARD_NAMES[board] or board, detail = board, icon = "cpu", value = board })
+	end
+	table.insert(items, { id = "none", label = "Not set", detail = "forget the board", value = tern.json.null })
+	close_layers(pane)
+	pane.pick = {
+		id = "board",
+		box = device.id,
+		title = `The board behind {device.label}`,
+		items = items,
+		at = table.find(View.BOARDS, device.board or "") or #items,
+		choose = function(choice)
+			call(pane, `Saving the board of {device.label}…`, "rename", { box = device.id, board = choice.value }, nil, function()
+				pane.cx:toast("success", `{device.label}: {choice.label}`)
+			end)
+		end,
+	}
+end
+
+local function pick_port(pane: Pane, device: Device)
+	local pick: Model.Pick = {
+		id = "port",
+		box = device.id,
+		title = `Serial port of {device.label}`,
+		note = "What the board prints on USB then shows on its wire, and it can be restarted from here.",
+		items = {},
+		at = 1,
+		loading = "Listing the serial ports…",
+		empty = "This computer has no serial port now: plug the board in.",
+		choose = function(choice)
+			call(pane, `Linking {device.label}…`, "link", { box = device.id, port = choice.value }, nil, function()
+				stale(device.id)
+				pane.cx:toast("success", if choice.value ~= tern.json.null then `{device.label} is on {choice.label}` else `{device.label} has no serial port now`)
+			end)
+		end,
+	}
+	close_layers(pane)
+	pane.pick = pick
+	client.rpc("ports", {}, function(data, err)
+		if pane.pick ~= pick then
+			return
+		end
+		pick.loading = nil
+		if err then
+			pane.pick = nil
+			say(pane, "error", err)
+		else
+			for _, port in if type(data) == "table" and type(data.ports) == "table" then data.ports else {} do
+				local owner = device_of(port.deviceId)
+				local detail = { if type(port.description) == "string" then port.description else "serial port" }
+				if port.esp == true then
+					table.insert(detail, "an ESP board")
+				end
+				if owner then
+					table.insert(detail, if owner.id == device.id then "linked to this box" else "linked to " .. owner.label)
+				end
+				table.insert(pick.items, { id = tostring(port.port), label = tostring(port.port), detail = table.concat(detail, " · "), icon = "plug", value = port.port })
+				if owner and owner.id == device.id then
+					pick.at = #pick.items
+				end
+			end
+			if device.port then
+				table.insert(pick.items, { id = "none", label = "No port", detail = "unlink " .. device.port, value = tern.json.null })
+			end
+		end
+		render_all()
+	end)
+end
+
+-- What each action of a box does.
+local begin: { [string]: (pane: Pane, device: Device) -> () } = {
+	["read-status"] = function(pane, device)
+		board_call(pane, device, `Reading the status of {device.label}…`, "status", { box = device.id }, 60000, function()
+			pane.cx:toast("success", `Status of {device.label} read`)
 		end)
 	end,
-	["cancel-firmware-update"] = function(pane, device)
-		pane.confirm = {
-			act = "cancel-firmware-update",
+	ping = function(pane, device)
+		send_command(pane, device, `PING {os.time() % 1000}`)
+	end,
+	display = function(pane, device)
+		if device.board == "arm" then
+			return say(pane, "error", `{device.label} is the arm box: it has no display.`)
+		end
+		local rows = View.DISPLAY_ROWS - View.DISPLAY_FIRST_ROW
+		form(pane, {
+			id = "display",
 			box = device.id,
+			title = `Text for the display of {device.label}`,
+			go = "Next",
+			fields = { { id = "text", label = "Text", hint = `Up to {rows} rows of {View.DISPLAY_COLUMNS} characters; | starts a new row.`, placeholder = "Hello | from the desk" } },
+			submit = function(values)
+				local lines = View.display_lines(values.text)
+				if #lines == 0 then
+					return say(pane, "error", "Nothing to show: no printable character was typed.")
+				end
+				local shown: { string } = {}
+				for i, row in lines do
+					table.insert(shown, `row {View.DISPLAY_FIRST_ROW + i - 1}: "{row}"`)
+				end
+				confirm(pane, device, {
+					title = `Show this on the display of {device.label}?`,
+					lines = shown,
+					note = "The rows below the board's own header are cleared first.",
+					go = "Show",
+					run = function()
+						local message = { type = "display", lines = lines, start = View.DISPLAY_FIRST_ROW, clear = true }
+						board_call(pane, device, `Writing to the display of {device.label}…`, "request", { box = device.id, message = message }, 60000, function()
+							say(pane, "info", `{device.label} shows the text.`)
+						end)
+					end,
+				})
+			end,
+		})
+	end,
+	["wifi-list"] = function(pane, device)
+		wifi_read(pane, device, "list", `Reading the saved networks of {device.label}…`)
+	end,
+	["wifi-scan"] = function(pane, device)
+		wifi_read(pane, device, "scan", `{device.label} is scanning for networks…`)
+	end,
+	["wifi-use"] = function(pane, device)
+		wifi_form(pane, device, "use", `Switch {device.label} to a saved network`, "The box drops its link while it switches; it stays away if that network is out of reach.", "Switch", false)
+	end,
+	["wifi-add"] = function(pane, device)
+		wifi_form(pane, device, "add", `Add a Wi-Fi network to {device.label}`, "The box saves the network; it joins it when it is the best one in reach.", "Add", true)
+	end,
+	["wifi-forget"] = function(pane, device)
+		wifi_form(pane, device, "forget", `Make {device.label} forget a network`, "Its password is gone from the box with it.", "Forget", false)
+	end,
+	photo = function(pane, device)
+		if device.board ~= nil and device.board ~= "arm" then
+			return say(pane, "error", `{device.label} is a {device.board} box: only the arm box has a camera.`)
+		end
+		board_call(pane, device, `{device.label} is taking a photo…`, "camera", { box = device.id }, 180000, function(data)
+			if type(data) ~= "table" or type(data.path) ~= "string" then
+				return say(pane, "error", "The helper saved no photo.")
+			end
+			stale(device.id)
+			say(pane, "info", `Photo saved: {data.path} ({data.width or "?"}×{data.height or "?"}, {View.size(data.size)}).`)
+			pane.cx:open(data.path)
+		end)
+	end,
+	restart = function(pane, device)
+		if not device.port then
+			return say(pane, "error", `{device.label} is not linked to a serial port: link one under More first.`)
+		end
+		confirm(pane, device, {
+			title = `Restart {device.label} through its USB port?`,
+			lines = { `reset on {device.port}` },
+			note = "What the board was doing stops; it comes back online by itself.",
+			go = "Restart",
+			board = false,
+			run = function()
+				call(pane, `Restarting {device.label}…`, "serial_reset", { box = device.id }, nil, function()
+					stale(device.id)
+					say(pane, "info", `{device.label} was reset; it shows as online again once it has started.`)
+				end)
+			end,
+		})
+	end,
+	update = pick_release,
+	["cancel-update"] = function(pane, device)
+		local job = device.job
+		if not job or job.state ~= "running" then
+			return say(pane, "error", `No firmware update is running on {device.label}.`)
+		end
+		confirm(pane, device, {
 			title = `Cancel the firmware update of {device.label}?`,
-			lines = { if device.job then View.job_text(device.job) else "" },
+			lines = { View.job_text(job) },
 			note = "The board keeps the firmware it ran before.",
 			go = "Cancel the update",
 			stay = "Keep updating",
 			danger = true,
-			op = "firmware_cancel",
-			args = { box = device.id },
-			busy = `Cancelling the update of {device.label}…`,
-			done = function(data)
-				local cancelled = type(data) == "table" and data.cancelled == true
-				say(pane, "info", if cancelled then `The update of {device.label} was cancelled.` else `No update was running on {device.label}.`)
+			board = false,
+			run = function()
+				call(pane, `Cancelling the update of {device.label}…`, "firmware_cancel", { box = device.id }, nil, function(data)
+					local cancelled = type(data) == "table" and data.cancelled == true
+					say(pane, "info", if cancelled then `The update of {device.label} was cancelled.` else `No update was running on {device.label}.`)
+				end)
 			end,
-		}
-	end,
-	["rename"] = function(pane, device)
-		ask(pane, "rename", device, `New name for {device.label}`, "a name", device.label)
-	end,
-	["set-aliases"] = function(pane, device)
-		ask(pane, "set-aliases", device, `Other names for {device.label}`, "names separated by commas; empty for none", table.concat(device.aliases, ", "))
-	end,
-	["set-board"] = function(pane, device)
-		local items: { Choice } = {}
-		for _, board in View.BOARDS do
-			table.insert(items, { label = board, value = board })
-		end
-		table.insert(items, { label = "not set", detail = "forget the board", value = tern.json.null })
-		local index = (table.find(View.BOARDS, device.board or "") or #items) :: number
-		pane.pick = { act = "set-board", box = device.id, title = `The board behind {device.label}`, items = items, index = index }
-	end,
-	["open-home-folder"] = function(pane, device)
-		if device.home then
-			pane.cx:open(device.home)
-		end
-	end,
-	["copy-id"] = function(pane, device)
-		pane.cx:copy(device.id)
-		say(pane, "info", `Copied {device.id}.`)
-	end,
-	["remove-box"] = function(pane, device)
-		pane.confirm = {
-			act = "remove-box",
-			box = device.id,
-			title = `Remove {device.label} from Boxes?`,
-			lines = { `{device.label} · {device.id}` },
-			note = "Its key is deleted from the credential store: without the key it cannot be added again. "
-				.. "Its home folder is kept.",
-			go = "Remove",
-			stay = "Keep it",
-			danger = true,
-			op = "remove",
-			args = { box = device.id },
-			busy = `Removing {device.label}…`,
-			done = function()
-				say(pane, "info", `{device.label} was removed.`)
-			end,
-		}
+		})
 	end,
 	["more-events"] = function(pane, device)
 		local have = if pane.more and pane.more.box == device.id then #pane.more.events else 0
@@ -404,174 +1009,258 @@ local begin: { [string]: (pane: Pane, device: Device) -> () } = {
 			pane.more = { box = device.id, events = events }
 		end)
 	end,
+	rename = function(pane, device)
+		form(pane, {
+			id = "rename",
+			box = device.id,
+			title = `Rename {device.label}`,
+			note = "Its home folder keeps its name; its id never changes.",
+			go = "Rename",
+			fields = { { id = "label", label = "Name", value = device.label } },
+			submit = function(values)
+				local label = trim(values.label)
+				if label == "" or label == device.label then
+					return
+				end
+				call(pane, `Renaming {device.label}…`, "rename", { box = device.id, label = label }, nil, function()
+					pane.cx:toast("success", `{device.label} is now called {label}`)
+				end)
+			end,
+		})
+	end,
+	aliases = function(pane, device)
+		form(pane, {
+			id = "aliases",
+			box = device.id,
+			title = `Other names of {device.label}`,
+			note = "Agents and the command line find the box by these too.",
+			go = "Save",
+			fields = { { id = "names", label = "Names", hint = "Separated by commas; empty for none.", value = table.concat(device.aliases, ", ") } },
+			submit = function(values)
+				local aliases: { string } = {}
+				for part in string.gmatch(values.names, "[^,]+") do
+					local alias = trim(part)
+					if alias ~= "" then
+						table.insert(aliases, alias)
+					end
+				end
+				call(pane, `Saving the names of {device.label}…`, "rename", { box = device.id, aliases = tern.json.array(aliases) }, nil, function()
+					local names = table.concat(aliases, ", ")
+					pane.cx:toast("success", if #aliases > 0 then `{device.label} also answers to {names}` else `{device.label} has no other names now`)
+				end)
+			end,
+		})
+	end,
+	board = pick_board,
+	link = pick_port,
+	["copy-id"] = function(pane, device)
+		pane.cx:copy(device.id)
+		pane.cx:toast("success", `Copied {device.id}`)
+	end,
+	["copy-path"] = function(pane, device)
+		if device.home then
+			pane.cx:copy(device.home)
+			pane.cx:toast("success", "Copied the home folder's path")
+		end
+	end,
+	["open-folder"] = function(pane, device)
+		local home = device.home
+		if not home then
+			return say(pane, "error", `{device.label} has no home folder yet.`)
+		end
+		-- The operating system's file manager, on the machine the box's home is on.
+		local opener = if tern.runtime.os == "windows" then "explorer.exe" elseif tern.runtime.os == "macos" then "open" else "xdg-open"
+		if not pcall(tern.process.run, { opener, home }, { timeout_ms = 15000 }, function() end) then
+			pane.cx:open(home)
+		end
+	end,
+	terminal = function(pane, device)
+		if not device.home then
+			return say(pane, "error", `{device.label} has no home folder yet.`)
+		end
+		if not queue(pane, { kind = "terminal", cwd = device.home }) then
+			say(pane, "error", NO_WINDOW)
+		end
+	end,
+	remove = function(pane, device)
+		confirm(pane, device, {
+			title = `Remove {device.label} from Boxes?`,
+			lines = { `{device.label} · {device.id}` },
+			note = "Its key is deleted from the credential store: without the key it cannot be added again. Its home folder is kept.",
+			go = "Remove",
+			stay = "Keep it",
+			danger = true,
+			board = false,
+			run = function()
+				call(pane, `Removing {device.label}…`, "remove", { box = device.id }, nil, function()
+					pane.cx:toast("success", `{device.label} was removed`)
+				end)
+			end,
+		})
+	end,
+	["agent-open"] = function(pane, device)
+		local agent = talk_of(device.id).agent
+		if not agent then
+			say(pane, "info", `{device.label} has no agent yet: write to it in Chat to start one.`)
+		elseif not queue(pane, { kind = "focus", pane = agent.pane }) then
+			say(pane, "error", NO_WINDOW)
+		end
+	end,
+	["agent-stop"] = function(pane, device)
+		local agent = talk_of(device.id).agent
+		if agent and agent.state == "working" and not queue(pane, { kind = "interrupt", pane = agent.pane }) then
+			say(pane, "error", NO_WINDOW)
+		end
+	end,
+	["ask-protocol"] = function(pane, device)
+		pane.view = "chat"
+		pane.focus = "draft"
+		local draft = Model.draft(pane, device.id)
+		if draft.text == "" then
+			Line.set(draft, Chat.SUGGESTIONS[2])
+		end
+	end,
+	["open-card"] = function(pane, device)
+		local data = data_of(device.id)
+		local card = Home.card(pane, device.id, data.home.value)
+		local report = card and data.cards[card.id] and data.cards[card.id].value
+		open_file(pane, report and (report.file or report.json))
+	end,
+	["open-sheet"] = function(pane, device)
+		local data = data_of(device.id)
+		local card = Home.card(pane, device.id, data.home.value)
+		local report = card and data.cards[card.id] and data.cards[card.id].value
+		open_file(pane, report and report.sheet)
+	end,
+	["open-work"] = function(pane, device)
+		open_file(pane, Home.work_file(pane, device, data_of(device.id)))
+	end,
+	pause = function(pane, device)
+		if pane.paused then
+			pane.paused = nil
+		else
+			local wire = data_of(device.id).wire.value
+			pane.paused = { box = device.id, lines = if wire then table.clone(wire.lines) else {} }
+		end
+	end,
 }
 
--- Starts action `act` on box `id`, or says in the pane why not.
-local function start(pane: Pane, act: string, id: string?)
-	local device = device_of(id)
+-- Adding boxes: no box is needed for these.
+local function add_import(pane: Pane)
+	form(pane, {
+		id = "add-import",
+		title = "Import a devices.json",
+		note = "Every box of the file is added with its key; a box that is here already gets the file's name.",
+		go = "Import",
+		fields = { { id = "path", label = "Path of the file", placeholder = "~/project/devices.json", mono = true } },
+		submit = function(values)
+			local path = trim(values.path)
+			if path == "" then
+				return
+			end
+			call(pane, "Importing…", "import", { path = path }, nil, function(data)
+				local ids: { any } = if type(data) == "table" and type(data.ids) == "table" then data.ids else {}
+				pane.cx:toast("success", `Imported {#ids} {if #ids == 1 then "box" else "boxes"}`, table.concat(ids, ", "))
+			end)
+		end,
+	})
+end
+
+local function add_new(pane: Pane)
+	form(pane, {
+		id = "add-new",
+		title = "New box",
+		note = "The helper makes a key for a board that has none yet and shows it once, to flash into the board.",
+		go = "Make its key",
+		fields = {
+			{ id = "label", label = "Name", placeholder = "Bench" },
+			{ id = "id", label = "Id", hint = "Empty: a new fa-… id.", mono = true },
+		},
+		submit = function(values)
+			local label, id = trim(values.label), trim(values.id)
+			if label == "" then
+				return say(pane, "error", "A box needs a name.")
+			end
+			call(pane, `Making {label}…`, "generate", { label = label, id = if id ~= "" then id else nil }, nil, function(data)
+				if type(data) ~= "table" or type(data.key) ~= "string" then
+					return say(pane, "error", "The helper sent no key.")
+				end
+				-- The key leaves the helper once: it stays on screen until it is copied or closed on purpose.
+				pane.secret = { id = tostring(data.id), label = label, key = data.key }
+			end)
+		end,
+	})
+end
+
+local function add_known(pane: Pane)
+	form(pane, {
+		id = "add-known",
+		title = "Box with its id and key",
+		go = "Add the box",
+		fields = {
+			{ id = "label", label = "Name", placeholder = "Bench" },
+			{ id = "id", label = "Id", hint = "As flashed into the board.", mono = true },
+			{ id = "key", label = "Key", hint = "64 hexadecimal characters; it goes to the credential store.", secret = true, mono = true },
+		},
+		submit = function(values)
+			local label, id = trim(values.label), trim(values.id)
+			local key = string.gsub(values.key, "%s", "")
+			if label == "" or id == "" then
+				return say(pane, "error", "A box needs a name and its id.")
+			elseif #key ~= 64 or string.find(key, "%X") then
+				return say(pane, "error", "A key is 64 hexadecimal characters.")
+			end
+			call(pane, `Adding {label}…`, "add", { id = id, label = label, key = key }, nil, function()
+				pane.want = id
+				pane.cx:toast("success", `{label} was added`, `It shows as online once {id} is heard.`)
+			end)
+		end,
+	})
+end
+
+local GLOBAL: { [string]: (pane: Pane) -> () } = {
+	["add-import"] = add_import,
+	["add-new"] = add_new,
+	["add-known"] = add_known,
+	health = function(pane)
+		local health = client.health
+		local problems = if type(health) == "table" and type(health.problems) == "table" then health.problems else {}
+		say(pane, "error", table.concat(problems, "  ·  "))
+	end,
+}
+
+-- Starts action `act`, or says in the pane why not.
+local function start(pane: Pane, act: string)
+	local global = GLOBAL[act]
+	if global or begin[act] then
+		if pane.busy then
+			return say(pane, "info", "One thing at a time: " .. pane.busy)
+		end
+		pane.menu = nil
+		pane.notice = nil
+	end
+	if global then
+		return global(pane)
+	end
+	local action = begin[act]
+	if not action then
+		return
+	end
+	local device = device_of(pane.selected)
 	if not device then
 		return say(pane, "error", if state and #state.devices > 0 then "Select a box first." else "There is no box to act on yet.")
 	end
-	if pane.busy then
-		return say(pane, "info", "One thing at a time: " .. pane.busy)
+	action(pane, device)
+end
+
+local function refresh(pane: Pane)
+	if client.problem then
+		client.retry()
 	end
-	close_layers(pane)
-	local refusal = View.refusal(device, act, os.time())
-	if refusal then
-		return say(pane, "error", refusal)
+	if pane.selected then
+		stale(pane.selected)
 	end
 	pane.notice = nil
-	begin[act](pane, device)
-end
-
--- A change to a board: nothing is sent until `go`.
-local function confirm_change(pane: Pane, c: Change)
-	pane.confirm = {
-		act = c.act,
-		box = c.device.id,
-		title = c.title,
-		lines = c.lines,
-		note = c.note,
-		go = c.go,
-		stay = "Cancel",
-		danger = false,
-		op = c.op,
-		args = c.args,
-		busy = c.busy,
-		timeout_ms = 60000,
-		done = c.done,
-	}
-end
-
-local function send_command(pane: Pane, device: Device, cmd: string)
-	box_call(pane, "send-command", device.id, `Sending "{cmd}" to {device.label}…`, "command", { box = device.id, cmd = cmd }, 60000, function(data)
-		show(pane, `{device.label} answered "{cmd}"`, data)
-	end)
-end
-
--- What a typed line becomes, by the action that asked for it.
-local submit: { [string]: (pane: Pane, device: Device, text: string) -> () } = {
-	["send-command"] = function(pane, device, cmd)
-		-- The helper knows the firmware's command list: which lines it accepts and which only read.
-		call(pane, `Checking "{cmd}"…`, "classify", { cmd = cmd }, nil, function(data)
-			if type(data) ~= "table" or data.allowed ~= true then
-				return say(pane, "error", `The board does not accept "{cmd}".`)
-			end
-			if data.readOnly == true then
-				return send_command(pane, device, cmd)
-			end
-			confirm_change(pane, {
-				act = "send-command",
-				device = device,
-				title = `Send this command to {device.label}?`,
-				lines = { cmd },
-				note = "It changes something on the board.",
-				go = "Send",
-				op = "command",
-				args = { box = device.id, cmd = cmd },
-				busy = `Sending "{cmd}" to {device.label}…`,
-				done = function(reply)
-					show(pane, `{device.label} answered "{cmd}"`, reply)
-				end,
-			})
-		end)
-	end,
-	["show-text-on-display"] = function(pane, device, text)
-		local rows = View.display_lines(text)
-		if #rows == 0 then
-			return say(pane, "error", "Nothing to show: no printable character was typed.")
-		end
-		local lines: { string } = {}
-		for i, row in rows do
-			table.insert(lines, `row {View.DISPLAY_FIRST_ROW + i - 1}: "{row}"`)
-		end
-		confirm_change(pane, {
-			act = "show-text-on-display",
-			device = device,
-			title = `Show this on the display of {device.label}?`,
-			lines = lines,
-			note = "The rows below the board's own header are cleared first.",
-			go = "Show",
-			op = "request",
-			args = { box = device.id, message = { type = "display", lines = rows, start = View.DISPLAY_FIRST_ROW, clear = true } },
-			busy = `Writing to the display of {device.label}…`,
-			done = function()
-				say(pane, "info", `{device.label} shows the text.`)
-			end,
-		})
-	end,
-	["use-wifi-network"] = function(pane, device, ssid)
-		confirm_change(pane, {
-			act = "use-wifi-network",
-			device = device,
-			title = `Switch {device.label} to another Wi-Fi network?`,
-			lines = { `wifi use "{ssid}"` },
-			note = "The box drops its link while it switches; it stays away if that network is out of reach.",
-			go = "Switch",
-			op = "request",
-			args = { box = device.id, message = { type = "wifi", op = "use", ssid = ssid } },
-			busy = `Switching {device.label} to "{ssid}"…`,
-			done = function(reply)
-				show(pane, `{device.label} answered`, reply)
-			end,
-		})
-	end,
-	["forget-wifi-network"] = function(pane, device, ssid)
-		confirm_change(pane, {
-			act = "forget-wifi-network",
-			device = device,
-			title = `Make {device.label} forget a Wi-Fi network?`,
-			lines = { `wifi forget "{ssid}"` },
-			note = "Its password is gone from the box with it.",
-			go = "Forget",
-			op = "request",
-			args = { box = device.id, message = { type = "wifi", op = "forget", ssid = ssid } },
-			busy = `{device.label} is forgetting "{ssid}"…`,
-			done = function(reply)
-				show(pane, `{device.label} answered`, reply)
-			end,
-		})
-	end,
-	["rename"] = function(pane, device, label)
-		call(pane, `Renaming {device.label}…`, "rename", { box = device.id, label = label }, nil, function()
-			say(pane, "info", `{device.label} is now called {label}.`)
-		end)
-	end,
-}
-
-local function submit_prompt(pane: Pane)
-	local prompt = pane.prompt
-	if not prompt then
-		return
-	end
-	local text = trim(prompt.line.text)
-	close_layers(pane)
-	local device = device_of(prompt.box)
-	if not device then
-		return say(pane, "error", "That box is no longer in the list.")
-	end
-	if prompt.act == "set-aliases" then
-		local aliases: { string } = {}
-		for part in string.gmatch(text, "[^,]+") do
-			local alias = trim(part)
-			if alias ~= "" then
-				table.insert(aliases, alias)
-			end
-		end
-		return call(pane, `Saving the names of {device.label}…`, "rename", { box = device.id, aliases = tern.json.array(aliases) }, nil, function()
-			local names = table.concat(aliases, ", ")
-			say(pane, "info", if #aliases > 0 then `{device.label} also answers to {names}.` else `{device.label} has no other names now.`)
-		end)
-	end
-	if text == "" then
-		return
-	end
-	-- The box may have gone offline while the line was typed.
-	local refusal = View.refusal(device, prompt.act, os.time())
-	if refusal then
-		return say(pane, "error", refusal)
-	end
-	submit[prompt.act](pane, device, text)
 end
 
 local function go(pane: Pane)
@@ -581,398 +1270,744 @@ local function go(pane: Pane)
 	end
 	-- Cleared before the call, so a second enter sends nothing.
 	pane.confirm = nil
-	box_call(pane, c.act, c.box, c.busy, c.op, c.args, c.timeout_ms, c.done)
-end
-
-local function choose(pane: Pane, index: number)
-	local pick = pane.pick
-	local item = pick and pick.items[index]
-	if not pick or not item then
-		return
-	end
-	pane.pick = nil
-	local device = device_of(pick.box)
+	local device = device_of(c.box)
 	if not device then
 		return say(pane, "error", "That box is no longer in the list.")
 	end
-	if pick.act == "set-board" then
-		call(pane, `Saving the board of {device.label}…`, "rename", { box = device.id, board = item.value }, nil, function()
-			say(pane, "info", `{device.label}: board {item.label}.`)
-		end)
-	elseif pick.act == "update-firmware" then
-		local release = item.value
-		confirm_change(pane, {
-			act = "update-firmware",
-			device = device,
-			title = `Update the {release.kind} firmware of {device.label}?`,
-			lines = { `{release.kind} {release.target} {release.version} ({View.size(release.size)})`, tostring(release.path) },
-			note = "The box restarts into the new firmware; a failed update goes back to the last good one where the board can.",
-			go = "Update",
-			op = "firmware",
-			args = { box = device.id, kind = release.kind, path = release.path, version = release.version },
-			busy = `Starting the update of {device.label}…`,
-			done = function()
-				say(pane, "info", `The update of {device.label} started; its progress shows in the table.`)
-			end,
-		})
+	local offline = if c.board then View.offline_reason(device, os.time()) else nil
+	if offline then
+		return say(pane, "error", offline)
+	end
+	c.run()
+end
+
+local function submit_form(pane: Pane)
+	local f = pane.form
+	if not f then
+		return
+	end
+	local values: { [string]: string } = {}
+	for _, field in f.fields do
+		values[field.id] = field.line.text
+	end
+	pane.form = nil
+	pane.focus = nil
+	if f.box and not device_of(f.box) then
+		return say(pane, "error", "That box is no longer in the list.")
+	end
+	f.submit(values)
+end
+
+local function choose(pane: Pane)
+	local pick = pane.pick
+	local choice = pick and pick.items[pick.at]
+	if not pick or not choice then
+		return
+	end
+	pane.pick = nil
+	if pick.box and not device_of(pick.box) then
+		return say(pane, "error", "That box is no longer in the list.")
+	end
+	pick.choose(choice)
+end
+
+local function copy_secret(pane: Pane)
+	local secret = pane.secret
+	if secret then
+		pane.cx:copy(secret.key)
+		pane.cx:toast("success", `The key of {secret.id} is on the clipboard`, "Flash it into the board. Boxes keeps its own copy in the credential store.")
+		pane.secret = nil
 	end
 end
 
-local function move(pane: Pane, by: number)
-	local s = state
-	if not s or #s.devices == 0 then
+---------------------------------------------------------------------------
+-- Moving around
+
+local function set_view(pane: Pane, view: string)
+	if not Model.VIEW_TITLES[view] then
 		return
 	end
-	local at = 1
-	for i, device in s.devices do
-		if device.id == pane.selected then
-			at = i
-		end
+	pane.view = view
+	pane.menu = nil
+	-- The chat's composer takes the keys as its view opens: writing is what the view is for.
+	pane.focus = if view == "chat" then "draft" else nil
+	if view ~= "control" then
+		pane.paused = nil
 	end
-	pane.selected = s.devices[math.clamp(at + by, 1, #s.devices)].id
-	if pane.more and pane.more.box ~= pane.selected then
+end
+
+local function step_view(pane: Pane, by: number)
+	local at = table.find(Model.VIEWS, pane.view) or 1
+	set_view(pane, Model.VIEWS[(at - 1 + by) % #Model.VIEWS + 1])
+end
+
+local function select_box(pane: Pane, id: string)
+	if not device_of(id) or pane.selected == id then
+		return
+	end
+	pane.selected = id
+	pane.paused = nil
+	pane.photo = 0
+	if pane.more and pane.more.box ~= id then
 		pane.more = nil
 	end
 end
 
----------------------------------------------------------------------------
--- The view
-
-local KEY_OF: { [string]: string } = {}
-local MENU: { string } = {}
-for _, action in View.ACTIONS do
-	KEY_OF[action.key] = action.id
-	table.insert(MENU, action.id)
-end
-
-local COLS: { Col } = {
-	{ id = "state", head = "State", priority = 8 },
-	{ id = "label", head = "Box", grow = 1, priority = 9 },
-	{ id = "board", head = "Board", priority = 2 },
-	{ id = "firmware", head = "Firmware", mono = true, priority = 4 },
-	{ id = "signal", head = "Signal", align = "end", priority = 3 },
-	{ id = "seen", head = "Last seen", align = "end", priority = 7 },
-	{ id = "faults", head = "Faults", priority = 6 },
-	{ id = "job", head = "Update", priority = 5 },
-}
-
-local function head(): Node
-	local s = state
-	local title: { Span | string } = { ui.span("Boxes", "title") }
-	local badges: { Node } = {}
-	if s then
-		local c = View.counts(s)
-		local meta = if c.total == 0 then "  none yet" else `  {c.online} of {c.total} online`
-		if c.faults > 0 then
-			meta ..= ` · {c.faults} {if c.faults == 1 then "fault" else "faults"}`
-		end
-		table.insert(title, ui.span(meta, "muted"))
-		for i, broker in View.brokers(s) do
-			table.insert(badges, with(ui.badge(broker.text, broker.tone), { key = "broker" .. i }))
-		end
-		if #s.brokers == 0 then
-			table.insert(badges, with(ui.badge("no broker", "error"), { key = "broker0" }))
+local function move_box(pane: Pane, by: number)
+	local shown = shown_boxes(pane)
+	if #shown == 0 then
+		return
+	end
+	local at = 1
+	for i, device in shown do
+		if device.id == pane.selected then
+			at = i
 		end
 	end
-	return ui.node("row", { key = "head", justify = "between", align = "center", wrap = true }, {
-		with(ui.text(title), { key = "title" }),
-		ui.node("row", { key = "brokers", gap = "xs", wrap = true }, badges),
-	})
+	select_box(pane, shown[math.clamp(at + by, 1, #shown)].id)
 end
 
--- Why the helper does not answer, and when the next try is.
-local function problem_card(problem: string): Node
-	local retry = client.retry_at
-	local wait = if retry then math.max(0, math.ceil((retry - tern.now()) / 1000)) else nil
-	return ui.card("The helper is not answering", {
-		ui.button("Retry now", { key = "end", icon = "repeat", keys = { "r" }, actions = { click = "retry" } }),
-		with(ui.code(problem), { key = "why" }),
-		with(
-			ui.text({
-				ui.span(if wait then `Next try in {wait} s. ` else "Trying now. ", "muted"),
-				ui.span("bun helper/cli.ts doctor", "code"),
-				ui.span(" in the plugin's folder checks the setup.", "muted"),
-			}),
-			{ key = "hint" }
-		),
-	}, { key = "problem", tone = "error", ["end"] = "main.problem.end" })
-end
-
-local function boxes_table(pane: Pane, s: State, now: number): Node
-	local rows: { { Cell } | TableRow } = {}
-	for _, row in View.rows(s, now) do
-		local cells: { Cell } = {
-			{ text = if row.online then "online" else "offline", dot = if row.online then "success" else "error" },
-			row.label,
-			{ ui.span(row.board, "muted") },
-			row.firmware,
-			{ ui.span(row.signal, if row.weak then "warning" else "") },
-			{ ui.span(row.seen, if row.online then "muted" else "warning") },
-			{ ui.span(row.faults, "error") },
-			{ ui.span(row.job, if row.job_state == "failed" then "error" elseif row.job_state == "running" then "accent" else "muted") },
-		}
-		table.insert(rows, { id = row.id, cells = cells, menu = MENU })
+-- The rows of an open menu that can be chosen, in order.
+local function menu_rows(pane: Pane): { string }
+	local menu = pane.menu
+	local device = device_of(pane.selected)
+	local items: { any } = {}
+	if menu and menu.id == "add" then
+		items = Page.ADD
+	elseif menu and device and menu.id == "more" then
+		items = Page.more(device)
+	elseif menu and device and menu.id == "actions" then
+		items = Control.menu(device, View.offline_reason(device, os.time()))
 	end
-	return with(
-		ui.table(COLS, rows, {
-			selectable = true,
-			selected = pane.selected,
-			empty = "No boxes yet: run “Boxes: add a box” or “Boxes: import devices.json” from the command palette.",
-		}),
-		{ key = "boxes" }
-	)
-end
-
--- A key as a button shows it: keycaps upper-case a letter, so a shifted one says so.
-local function keycaps(key: string): { string }
-	if #key == 1 and key ~= string.lower(key) then
-		return { "shift", string.lower(key) }
-	end
-	return { key }
-end
-
-local function fact_list(facts: { View.Fact }): Node
-	local items: { { Spans } } = {}
-	for _, fact in facts do
-		table.insert(items, { fact[1], fact[2] })
-	end
-	return ui.kv(items)
-end
-
-local function detail_card(pane: Pane, device: Device, now: number): Node
-	local allowed = View.allowed(device, now)
-	local buttons: { Node } = {}
-	for _, action in View.ACTIONS do
-		table.insert(
-			buttons,
-			ui.button(action.label, {
-				key = action.id,
-				size = "sm",
-				variant = if allowed[action.id] then "default" else "quiet",
-				keys = keycaps(action.key),
-				actions = { click = "do=" .. action.id },
-			})
-		)
-	end
-	local children: { Node } = {
-		ui.node("row", { key = "actions", gap = "xs", wrap = true }, buttons),
-		with(fact_list(View.facts(device, now)), { key = "facts" }),
-	}
-	local stm = View.stm(device)
-	if stm then
-		table.insert(children, with(ui.text({ ui.span("STM32  ", "muted"), ui.span(stm) }), { key = "stm" }))
-	end
-
-	local job = device.job
-	if job then
-		local label = View.job_text(job) .. (if job.note and job.note ~= "" then " · " .. job.note else "")
-		if job.state == "running" then
-			table.insert(children, with(ui.progress(View.job_fraction(job), label), { key = "job" }))
-		else
-			local when = if job.finishedAt then " · " .. View.ago(job.finishedAt, now) else ""
-			table.insert(children, with(ui.text({ ui.span(label .. when, if job.state == "failed" then "error" else "success") }), { key = "job" }))
+	local rows: { string } = {}
+	for _, item in items do
+		if type(item) == "table" and type(item.id) == "string" and not item.disabled then
+			table.insert(rows, item.id)
 		end
 	end
-
-	local faults = View.fault_rows(device, now)
-	if #faults > 0 then
-		local lines: { Node } = {}
-		for i, fault in faults do
-			local note = if fault.note ~= "" then "  " .. fault.note else ""
-			table.insert(lines, with(ui.text({ ui.span(fault.line, "error"), ui.span(note, "muted") }), { key = "f" .. i }))
-		end
-		table.insert(children, with(ui.section(`Active faults ({#faults})`, lines), { key = "faults" }))
-	end
-
-	local more = if pane.more and pane.more.box == device.id then pane.more.events else nil
-	local events = View.event_rows(more or device.events, now)
-	if #events > 0 then
-		local lines: { Node } = {}
-		for i, event in events do
-			table.insert(lines, with(ui.text({ ui.span(event[1] .. "  ", "muted mono"), ui.span(event[2]) }), { key = "e" .. i }))
-		end
-		local title = if more then `Events (the newest {#events}, heartbeats left out)` else `Newest events ({#events})`
-		table.insert(children, with(ui.section(title, { ui.lines(lines) }), { key = "events" }))
-	end
-
-	local read = View.status_read(device, now)
-	if read then
-		local parts: { Node } = {}
-		if #read.esp > 0 then
-			table.insert(parts, with(fact_list(read.esp), { key = "esp" }))
-		end
-		if read.stm_error then
-			table.insert(parts, with(ui.text({ ui.span("STM32 did not answer: " .. read.stm_error, "warning") }), { key = "stm-error" }))
-		elseif #read.stm > 0 then
-			table.insert(parts, with(ui.rule("STM32"), { key = "stm-rule" }))
-			table.insert(parts, with(fact_list(read.stm), { key = "stm" }))
-		end
-		table.insert(children, with(ui.section("Last status read · " .. read.at, parts), { key = "status", collapsible = true, collapsed = true }))
-	end
-
-	return ui.card({ ui.span(device.label, "strong") }, children, {
-		key = "detail",
-		meta = if device.online then "online" else "offline",
-		tone = if #device.faults > 0 then "error" elseif device.online then nil else "warning",
-	})
+	return rows
 end
 
-local function result_card(result: Result): Node
-	return ui.card(result.title, {
-		ui.button("Close", { key = "end", size = "sm", variant = "quiet", keys = { "esc" }, actions = { click = "dismiss" } }),
-		with(ui.code(table.concat(result.lines, "\n")), { key = "reply" }),
-	}, { key = "result", ["end"] = "main.result.end" })
+local function open_menu(pane: Pane, id: string)
+	local menu: Model.MenuState = { id = id }
+	pane.menu = menu
+	menu.active = menu_rows(pane)[1]
+	pane.focus = nil
 end
 
-local function prompt_card(prompt: Prompt): Node
-	return ui.card(prompt.title, {
-		ui.node("row", { key = "end", gap = "sm" }, {
-			ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "back" } }),
-			ui.button("Next", { key = "go", variant = "primary", keys = { "enter" }, actions = { click = "prompt-go" } }),
-		}),
-		ui.node("input", { key = "line", text = prompt.line.text, cursor = Line.caret(prompt.line), placeholder = prompt.hint }),
-	}, { key = "prompt", tone = "accent", ["end"] = "dock.prompt.end" })
-end
-
-local function confirm_card(confirm: Confirm): Node
-	local children: { Node } = {
-		ui.node("row", { key = "end", gap = "sm" }, {
-			ui.button(confirm.stay, { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "back" } }),
-			ui.button(confirm.go, {
-				key = "go",
-				variant = if confirm.danger then "danger" else "primary",
-				keys = { "enter" },
-				actions = { click = "confirm-go" },
-			}),
-		}),
-		with(ui.code(table.concat(confirm.lines, "\n")), { key = "sent" }),
-	}
-	if confirm.note then
-		table.insert(children, with(ui.text({ ui.span(confirm.note, "muted") }), { key = "note" }))
+-- Moves within what the view lists: protocol cards, journal days, files.
+local function move_in_view(pane: Pane, by: number): boolean
+	local device = device_of(pane.selected)
+	if not device then
+		return false
 	end
-	return ui.card(confirm.title, children, { key = "confirm", tone = if confirm.danger then "error" else "accent", ["end"] = "dock.confirm.end" })
-end
-
-local function pick_card(pick: Pick): Node
-	local items: { Item } = {}
-	for _, choice in pick.items do
-		table.insert(items, { label = choice.label, detail = choice.detail })
+	local home = data_of(device.id).home.value
+	if not home then
+		return false
 	end
-	local list = ui.list(items)
-	local rows: { Node } = list.c or {}
-	for i, child in rows do
-		with(child, { key = "i" .. i, actions = { click = "pick=" .. i } })
-	end
-	with(list, { key = "items", selected = "dock.pick.items.i" .. pick.index })
-	return ui.card(pick.title, {
-		ui.button("Cancel", { key = "end", variant = "quiet", keys = { "esc" }, actions = { click = "back" } }),
-		list,
-	}, { key = "pick", tone = "accent", ["end"] = "dock.pick.end" })
-end
-
-local function legend(pane: Pane): Node
-	local spans: { Span | string } = {}
-	local function add(keys: { string }, what: string)
-		for _, k in keys do
-			table.insert(spans, ui.span(k, "key"))
-		end
-		table.insert(spans, ui.span(" " .. what .. "   ", "muted"))
-	end
-	if pane.prompt then
-		add({ "enter" }, "next")
-		add({ "esc" }, "cancel")
-	elseif pane.confirm then
-		add({ "enter" }, "send")
-		add({ "esc" }, "cancel")
-	elseif pane.pick then
-		add({ "up", "down" }, "choose")
-		add({ "enter" }, "take it")
-		add({ "esc" }, "cancel")
-	else
-		add({ "up", "down" }, "select a box")
-		add({}, "the keys on the buttons act on it")
-		add({ "esc" }, "close a reply")
-	end
-	return with(ui.text(spans), { key = "keys" })
-end
-
-local function view(pane: Pane, cx: BlockCx): BlockView
-	local now = os.time()
-	local s = state
-	local main: { Node } = { head() }
-	local problem = client.problem
-	if problem then
-		table.insert(main, problem_card(problem))
-	end
-	local health = client.health
-	if type(health) == "table" and type(health.problems) == "table" then
-		for i, text in health.problems do
-			table.insert(main, with(ui.text({ ui.span("⚠ " .. tostring(text), "warning") }), { key = "health" .. i }))
-		end
-	end
-	if s then
-		local device = device_of(pane.selected)
-		local list = ui.node("col", { key = "list", grow = 1, basis = 0 }, { boxes_table(pane, s, now) })
-		if device and cx.cols >= 150 then
-			-- Wide enough for the table and the selected box side by side.
-			local detail = with(detail_card(pane, device, now), { min = { w = "56ch" }, max = { w = "76ch" } })
-			table.insert(main, ui.node("row", { key = "body", gap = "lg", align = "start" }, { list, detail }))
-		else
-			local body: { Node } = { list }
-			if device then
-				table.insert(body, detail_card(pane, device, now))
+	if pane.view == "protocols" and #home.cards > 0 then
+		local current = Home.card(pane, device.id, home)
+		local at = 1
+		for i, card in home.cards do
+			if current and card.id == current.id then
+				at = i
 			end
-			table.insert(main, ui.node("col", { key = "body", gap = "md" }, body))
 		end
-		if pane.result then
-			table.insert(main, result_card(pane.result))
+		pane.card[device.id] = home.cards[math.clamp(at + by, 1, #home.cards)].id
+		return true
+	elseif pane.view == "work" and pane.work == "journal" and #home.journal > 0 then
+		local at = table.find(home.journal, Home.day(pane, device.id, home) or "") or 1
+		pane.day[device.id] = home.journal[math.clamp(at + by, 1, #home.journal)]
+		return true
+	elseif pane.view == "files" then
+		local open: { [string]: boolean } = {}
+		local prefix = device.id .. "/"
+		for key, value in pane.folders do
+			if value and string.sub(key, 1, #prefix) == prefix then
+				open[string.sub(key, #prefix + 1)] = true
+			end
 		end
-	elseif not problem then
-		table.insert(main, ui.node("shimmer", { key = "body", text = "Starting the helper…" }))
+		local rows = Model.rows(home.files, open)
+		if #rows == 0 then
+			return false
+		end
+		local at = 0
+		for i, file in rows do
+			if file.path == pane.file[device.id] then
+				at = i
+			end
+		end
+		pane.file[device.id] = rows[math.clamp(at + by, 1, #rows)].path
+		return true
 	end
-
-	local dock: { Node } = {}
-	if pane.notice then
-		local tone = if pane.notice.level == "error" then "error" else "success"
-		table.insert(dock, with(ui.text({ ui.span(pane.notice.text, tone) }), { key = "notice" }))
-	end
-	if pane.busy then
-		table.insert(dock, ui.node("shimmer", { key = "busy", text = pane.busy }))
-	end
-	if pane.prompt then
-		table.insert(dock, prompt_card(pane.prompt))
-	elseif pane.confirm then
-		table.insert(dock, confirm_card(pane.confirm))
-	elseif pane.pick then
-		table.insert(dock, pick_card(pane.pick))
-	end
-	table.insert(dock, legend(pane))
-	return { main = ui.col(main), dock = ui.col(dock) }
+	return false
 end
 
----------------------------------------------------------------------------
--- The block
-
--- Esc backs out one layer: a question first, then what the last action left on screen.
-local function back(pane: Pane): boolean
-	if pane.prompt or pane.confirm or pane.pick then
-		close_layers(pane)
-	elseif pane.notice or pane.result or pane.more then
-		pane.notice, pane.result, pane.more = nil, nil, nil
+-- Enter on the view's own selection.
+local function open_in_view(pane: Pane): boolean
+	local device = device_of(pane.selected)
+	if not device then
+		return false
+	end
+	if pane.view == "chat" then
+		pane.focus = "draft"
+	elseif pane.view == "control" then
+		pane.focus = "command"
+	elseif pane.view == "protocols" then
+		local home = data_of(device.id).home.value
+		start(pane, if home and #home.cards == 0 then "ask-protocol" else "open-card")
+	elseif pane.view == "work" then
+		start(pane, "open-work")
+	elseif pane.view == "files" then
+		local home = data_of(device.id).home.value
+		local path = pane.file[device.id]
+		local file = if home and path then Model.file(home.files, path) else nil
+		if not file or not device.home then
+			return false
+		elseif file.dir then
+			local key = device.id .. "/" .. file.path
+			pane.folders[key] = not pane.folders[key]
+		else
+			local sep = if string.find(device.home, "\\", 1, true) then "\\" else "/"
+			pane.cx:open(device.home .. sep .. (string.gsub(file.path, "/", sep)))
+		end
 	else
 		return false
 	end
 	return true
 end
 
+-- Esc backs out one layer: a sheet or a question first, then an open menu, a field, a filter, and what
+-- the last action left on screen.
+local function back(pane: Pane): boolean
+	if pane.form or pane.pick or pane.confirm then
+		close_layers(pane)
+	elseif pane.menu then
+		pane.menu = nil
+	elseif pane.focus then
+		if pane.focus == "filter" then
+			Line.set(pane.filter, "")
+			settle_selection(pane)
+		elseif pane.focus == "find" then
+			Line.set(pane.find, "")
+		end
+		pane.focus = nil
+	elseif pane.filter.text ~= "" then
+		Line.set(pane.filter, "")
+	elseif pane.find.text ~= "" and pane.view == "control" then
+		Line.set(pane.find, "")
+	elseif pane.paused then
+		pane.paused = nil
+	elseif pane.notice or pane.more then
+		pane.notice, pane.more = nil, nil
+	else
+		return false
+	end
+	return true
+end
+
+---------------------------------------------------------------------------
+-- The view
+
+local function context(pane: Pane, cx: BlockCx): Kit.Ctx
+	local device = device_of(pane.selected)
+	local retry = client.retry_at
+	local health = client.health
+	local problems: { string } = {}
+	if type(health) == "table" and type(health.problems) == "table" and not client.problem then
+		for _, text in health.problems do
+			table.insert(problems, tostring(text))
+		end
+	end
+	local fresh = false
+	for _, window in windows do
+		fresh = fresh or tern.now() - window.at < WINDOW_FRESH_MS
+	end
+	return {
+		pane = pane,
+		state = state,
+		problem = client.problem,
+		retry_in = if retry then math.max(0, math.ceil((retry - tern.now()) / 1000)) else nil,
+		health = problems,
+		shown = shown_boxes(pane),
+		device = device,
+		data = if device then data_of(device.id) else nil,
+		talk = if device then talk_of(device.id) else nil,
+		windows = fresh,
+		faults = faults,
+		now = os.time(),
+		wide = cx.cols >= WIDE_COLS,
+		cols = cx.cols,
+		rows = cx.rows,
+		user_home = tern.getenv("USERPROFILE") or tern.getenv("HOME"),
+	}
+end
+
+-- The node of the text field that has the keys.
+local function focus_node(pane: Pane): string?
+	local focus = pane.focus
+	if pane.form and focus == "form" then
+		local field = pane.form.fields[pane.form.at]
+		return if field then `layer.form.{field.id}.in` else nil
+	elseif pane.confirm or pane.pick or pane.secret or not device_of(pane.selected) then
+		return nil
+	elseif focus == "filter" then
+		return "main.body.side.filter"
+	elseif focus == "find" and pane.view == "control" then
+		return "main.body.box.control.bar.tools.find"
+	elseif focus == "command" and pane.view == "control" then
+		return "main.body.box.control.line"
+	elseif focus == "draft" and pane.view == "chat" then
+		return "main.body.box.chat.draft"
+	end
+	return nil
+end
+
+local function view(pane: Pane, cx: BlockCx): BlockView
+	need(pane)
+	local c = context(pane, cx)
+	if pane.focus == "filter" and not c.wide then
+		pane.focus = nil
+	end
+	local main: { Node } = { Page.head(c) }
+	local s = c.state
+	if c.problem then
+		table.insert(main, Page.problem(c))
+	end
+	if not s then
+		if not c.problem then
+			table.insert(main, Page.starting())
+		end
+	elseif #s.devices == 0 then
+		table.insert(main, Page.no_boxes())
+	else
+		local detail: { Node } = {}
+		local device, data = c.device, c.data
+		if device and data then
+			table.insert(detail, Page.box_head(c, device))
+			table.insert(detail, Page.nav(c))
+			local path = "main.body.box." .. pane.view
+			if pane.view == "status" then
+				table.insert(detail, Status(c, device, data, path))
+			elseif pane.view == "chat" then
+				table.insert(detail, ChatView(c, device, path))
+			elseif pane.view == "control" then
+				table.insert(detail, Control.view(c, device, data, path))
+			elseif pane.view == "protocols" then
+				table.insert(detail, Home.protocols(c, device, data, path))
+			elseif pane.view == "work" then
+				table.insert(detail, Home.work(c, device, data, path))
+			else
+				table.insert(detail, Home.files(c, device, data, path))
+			end
+		end
+		local box = ui.node("col", { key = "box", gap = "md", grow = 1, basis = 0 }, detail)
+		if c.wide then
+			table.insert(main, ui.node("row", { key = "body", gap = "lg", align = "start" }, { Page.side(c), box }))
+		else
+			table.insert(main, ui.node("col", { key = "body", gap = "md" }, { box }))
+		end
+	end
+	local target = focus_node(pane)
+	if target ~= pane.focused then
+		pane.focused = target
+		cx:frame({ { "focus", if target then target else tern.json.null } :: { any } })
+	end
+	return { main = ui.node("col", { gap = "lg" }, main), dock = Page.dock(c), layer = Page.layer(c) }
+end
+
+---------------------------------------------------------------------------
+-- Keys
+
+-- The text a key types; on Windows AltGr arrives as ctrl+alt (a Turkish keyboard types | @ # \ { [ with it).
+local function typed(key: Key): string?
+	local text = key.text
+	if key.name == "paste" then
+		return text
+	elseif text == nil or text == "" or string.find(text, "%c") or key.meta then
+		return nil
+	elseif key.ctrl ~= key.alt then
+		return nil
+	end
+	return text
+end
+
+-- An editing key for a field: true when the field took it.
+local function edit(line: Line.Line, key: Key): boolean
+	if key.name == "paste" then
+		return Line.key(line, "paste", key.text)
+	end
+	local text = typed(key)
+	if text then
+		Line.insert(line, text)
+		return true
+	elseif key.ctrl or key.alt or key.meta then
+		return false
+	end
+	return Line.key(line, key.name, nil)
+end
+
+local function key_in_field(pane: Pane, key: Key): boolean?
+	local focus = pane.focus
+	local device = device_of(pane.selected)
+	if key.name == "escape" then
+		return back(pane)
+	elseif key.name == "tab" then
+		step_view(pane, if key.shift then -1 else 1)
+		return true
+	end
+	if focus == "filter" then
+		if key.name == "enter" then
+			pane.focus = nil
+		elseif key.name == "up" or key.name == "down" then
+			move_box(pane, if key.name == "up" then -1 else 1)
+		elseif edit(pane.filter, key) then
+			settle_selection(pane)
+		else
+			return false
+		end
+	elseif focus == "find" then
+		if key.name == "enter" then
+			pane.focus = nil
+		elseif not edit(pane.find, key) then
+			return false
+		end
+	elseif focus == "command" and device then
+		if key.name == "enter" then
+			submit_command(pane, device)
+		elseif key.name == "up" or key.name == "down" then
+			-- Earlier commands, newest first; down past the newest is an empty line again.
+			local at = (pane.sent_at or #pane.sent + 1) + (if key.name == "up" then -1 else 1)
+			if at < 1 or #pane.sent == 0 then
+				return false
+			elseif at > #pane.sent then
+				pane.sent_at = nil
+				Line.set(pane.command, "")
+			else
+				pane.sent_at = at
+				Line.set(pane.command, pane.sent[at])
+			end
+		elseif not edit(pane.command, key) then
+			return false
+		end
+	elseif focus == "draft" and device then
+		local draft = Model.draft(pane, device.id)
+		if key.name == "enter" and key.shift then
+			Line.insert(draft, "\n")
+		elseif key.name == "enter" then
+			send_chat(pane, device)
+		elseif not edit(draft, key) then
+			-- Up on the first line and down on the last pick the box, as outside the field.
+			if key.name == "up" or key.name == "down" then
+				move_box(pane, if key.name == "up" then -1 else 1)
+			else
+				return false
+			end
+		end
+	else
+		pane.focus = nil
+		return true
+	end
+	return true
+end
+
+local function key_in_form(pane: Pane, f: Model.Form, key: Key): boolean?
+	if key.name == "escape" then
+		close_layers(pane)
+	elseif key.name == "enter" then
+		submit_form(pane)
+	elseif key.name == "tab" or key.name == "down" or key.name == "up" then
+		local by = if key.name == "up" or (key.name == "tab" and key.shift) then -1 else 1
+		f.at = (f.at - 1 + by) % #f.fields + 1
+	else
+		local field = f.fields[f.at]
+		if not field or not edit(field.line, key) then
+			return false
+		end
+	end
+	return true
+end
+
+local VIEW_KEYS: { [string]: { [string]: string } } = {
+	status = { s = "read-status", u = "update", x = "cancel-update", e = "more-events" },
+	chat = { g = "agent-open", x = "agent-stop" },
+	control = { s = "read-status", p = "ping", d = "display", space = "pause" },
+	protocols = { o = "open-card" },
+	work = { o = "open-work" },
+	files = { o = "open-folder", t = "terminal", y = "copy-path" },
+}
+
+local function key(pane: Pane, key: Key, _cx: BlockCx): boolean?
+	if pane.secret then
+		if key.name == "enter" then
+			copy_secret(pane)
+			return true
+		end
+		return false
+	elseif pane.form then
+		return key_in_form(pane, pane.form, key)
+	end
+	local name = key.name
+	local plain = not (key.ctrl or key.alt or key.meta)
+	if pane.pick then
+		local pick = pane.pick
+		if name == "escape" then
+			close_layers(pane)
+		elseif name == "enter" then
+			choose(pane)
+		elseif name == "up" or name == "k" then
+			pick.at = math.max(1, pick.at - 1)
+		elseif name == "down" or name == "j" then
+			pick.at = math.min(math.max(1, #pick.items), pick.at + 1)
+		else
+			return false
+		end
+		return true
+	elseif pane.confirm then
+		if name == "escape" then
+			close_layers(pane)
+		elseif name == "enter" then
+			go(pane)
+		else
+			return false
+		end
+		return true
+	elseif pane.menu then
+		local rows = menu_rows(pane)
+		local at = table.find(rows, pane.menu.active or "") or 1
+		if name == "escape" then
+			pane.menu = nil
+		elseif name == "enter" then
+			local row = rows[at]
+			pane.menu = nil
+			if row then
+				start(pane, string.match(row, "^do=(.+)$") or row)
+			end
+		elseif name == "up" or name == "k" then
+			pane.menu.active = rows[math.max(1, at - 1)]
+		elseif name == "down" or name == "j" then
+			pane.menu.active = rows[math.min(#rows, at + 1)]
+		else
+			return false
+		end
+		return true
+	elseif pane.focus then
+		return key_in_field(pane, key)
+	end
+	if not plain or name == "paste" then
+		return false
+	end
+	local k = key.text or name
+	local device = device_of(pane.selected)
+	if name == "escape" then
+		return back(pane)
+	elseif name == "tab" then
+		step_view(pane, if key.shift then -1 else 1)
+	elseif k == "[" or k == "]" then
+		step_view(pane, if k == "[" then -1 else 1)
+	elseif k == "r" then
+		refresh(pane)
+	elseif k == "a" and state then
+		open_menu(pane, "add")
+	elseif not device then
+		-- No box yet: the empty state's own keys.
+		if state and #state.devices == 0 and (k == "i" or k == "n" or k == "k") then
+			start(pane, if k == "i" then "add-import" elseif k == "n" then "add-new" else "add-known")
+		else
+			return false
+		end
+	elseif name == "up" or name == "down" then
+		move_box(pane, if name == "up" then -1 else 1)
+	elseif k == "j" or k == "k" then
+		return move_in_view(pane, if k == "j" then 1 else -1)
+	elseif k == "/" then
+		if pane.view == "control" then
+			pane.focus = "find"
+		elseif pane.cx.cols >= WIDE_COLS then
+			pane.focus = "filter"
+		else
+			return false
+		end
+	elseif k == "m" then
+		open_menu(pane, "more")
+	elseif k == "n" then
+		start(pane, "rename")
+	elseif name == "delete" then
+		start(pane, "remove")
+	elseif name == "enter" then
+		return open_in_view(pane)
+	elseif pane.view == "control" and k == "c" then
+		pane.focus = "command"
+	elseif pane.view == "control" and k == "w" then
+		open_menu(pane, "actions")
+	elseif pane.view == "work" and (name == "left" or name == "right") then
+		local at = table.find(Model.WORK, pane.work) or 1
+		pane.work = Model.WORK[math.clamp(at + (if name == "left" then -1 else 1), 1, #Model.WORK)]
+	elseif pane.view == "files" and (name == "left" or name == "right") then
+		pane.photo = math.clamp(pane.photo + (if name == "left" then -1 else 1), 0, PHOTOS_SHOWN - 1)
+	elseif pane.view == "chat" and not talk_of(device.id).agent and tonumber(k) and Chat.SUGGESTIONS[tonumber(k) :: number] then
+		Line.set(Model.draft(pane, device.id), Chat.SUGGESTIONS[tonumber(k) :: number])
+		pane.focus = "draft"
+	else
+		local act = VIEW_KEYS[pane.view] and VIEW_KEYS[pane.view][if name == "space" then "space" else k]
+		if not act then
+			return false
+		end
+		start(pane, act)
+	end
+	return true
+end
+
+---------------------------------------------------------------------------
+-- Events
+
+-- The last part of a node id: its key among its siblings.
+local function leaf(id: any): string
+	return if type(id) == "string" then string.match(id, "([^%.]+)$") or id else ""
+end
+
+local function event(pane: Pane, ev: UiEvent, _cx: BlockCx)
+	if type(ev.window) == "string" then
+		pane.window = ev.window
+	end
+	local id = if type(ev.id) == "string" then ev.id else ""
+	local name = leaf(id)
+	local device = device_of(pane.selected)
+	if ev.ev == "select" or ev.ev == "activate" then
+		local item = if type(ev.item) == "string" then ev.item else ""
+		if name == "nav" then
+			set_view(pane, item)
+		elseif name == "boxes" then
+			select_box(pane, leaf(item))
+		elseif name == "which" and table.find(Model.WORK, item) then
+			pane.work = item
+		elseif name == "cards" and device then
+			pane.card[device.id] = leaf(item)
+			if ev.ev == "activate" then
+				start(pane, "open-card")
+			end
+		elseif name == "days" and device then
+			pane.day[device.id] = leaf(item)
+		elseif name == "items" and pane.pick then
+			for i, choice in pane.pick.items do
+				if choice.id == leaf(item) then
+					pane.pick.at = i
+				end
+			end
+			if ev.ev == "activate" then
+				choose(pane)
+			end
+		elseif name == "ideas" and device and ev.ev == "activate" then
+			local text = Chat.SUGGESTIONS[tonumber(item) or 0]
+			if text then
+				Line.set(Model.draft(pane, device.id), text)
+				pane.focus = "draft"
+			end
+		end
+	elseif ev.ev == "change" then
+		if name == "pick" and type(ev.value) == "string" then
+			select_box(pane, ev.value)
+		elseif name == "day" and device and type(ev.value) == "string" then
+			pane.day[device.id] = ev.value
+		elseif name == "shots" and type(ev.value) == "number" then
+			pane.photo = ev.value
+		end
+	elseif ev.ev == "toggle" then
+		if name == "tree" and device and type(ev.key) == "string" then
+			pane.folders[device.id .. "/" .. ev.key] = ev.collapsed ~= true
+		elseif name == "add" or name == "more" or name == "actions" then
+			-- A menu the pointer opened or closed: the keys follow it.
+			if ev.open == true then
+				open_menu(pane, name)
+			elseif pane.menu and pane.menu.id == name then
+				pane.menu = nil
+			end
+		end
+	elseif ev.ev == "focus" then
+		-- A click in a field: it gets the keys.
+		if pane.form then
+			for i, field in pane.form.fields do
+				if string.find(id, "." .. field.id .. ".in", 1, true) then
+					pane.form.at = i
+				end
+			end
+		elseif name == "filter" then
+			pane.focus = "filter"
+		elseif name == "find" then
+			pane.focus = "find"
+		elseif name == "line" then
+			pane.focus = "command"
+		elseif name == "draft" then
+			pane.focus = "draft"
+		end
+	elseif ev.ev == "action" then
+		local act, value = ev.act, ev.value
+		-- A menu's row arrives as its whole id.
+		if type(act) == "string" and value == nil then
+			local a, v = string.match(act, "^([^=]+)=(.+)$")
+			if a then
+				act, value = a, v
+			end
+		end
+		if act == "do" and type(value) == "string" then
+			start(pane, value)
+		elseif act == "refresh" then
+			refresh(pane)
+		elseif act == "back" then
+			close_layers(pane)
+		elseif act == "dismiss" then
+			pane.notice = nil
+		elseif act == "confirm-go" then
+			go(pane)
+		elseif act == "form-go" then
+			submit_form(pane)
+		elseif act == "pick-go" then
+			choose(pane)
+		elseif act == "secret-copy" then
+			copy_secret(pane)
+		elseif act == "secret-close" then
+			pane.secret = nil
+		elseif act == "clear" then
+			if name == "filter" then
+				Line.set(pane.filter, "")
+				settle_selection(pane)
+			elseif name == "find" then
+				Line.set(pane.find, "")
+			end
+		elseif act == "send" and device then
+			send_chat(pane, device)
+		elseif act == "send-command" and device then
+			submit_command(pane, device)
+		end
+	end
+end
+
+---------------------------------------------------------------------------
+-- The block
+
 tern.block.define("panel", {
+	font = "sans",
+
 	init = function(cx: BlockCx, args: { string }, saved: any): Pane
 		-- `args` arrive again on every restart: what the person selected since then wins over them.
-		local selected: string? = if type(saved) == "table" and type(saved.selected) == "string" then saved.selected else nil
+		local kept: { [string]: any } = if type(saved) == "table" then saved else {}
+		local selected: string? = if type(kept.selected) == "string" then kept.selected else nil
 		local pane: Pane = {
 			cx = cx,
 			selected = selected,
 			want = if selected then nil else args[1],
+			view = if type(kept.view) == "string" and Model.VIEW_TITLES[kept.view] then kept.view else "status",
+			filter = Line.new(),
+			drafts = {},
+			command = Line.new(),
+			sent = {},
+			find = Line.new(),
+			card = {},
+			work = if type(kept.work) == "string" and Model.WORK_TITLES[kept.work] then kept.work else "journal",
+			day = {},
+			folders = {},
+			file = {},
+			photo = 0,
 		}
 		panes[cx.pane] = pane
 		settle_selection(pane)
@@ -996,99 +2031,11 @@ tern.block.define("panel", {
 	end,
 
 	view = view,
-
-	key = function(pane: Pane, key: Key, _cx: BlockCx): boolean?
-		local prompt = pane.prompt
-		if prompt then
-			-- On Windows AltGr arrives as ctrl+alt: a Turkish keyboard types | @ # \ { [ with it.
-			local typed = key.text
-			local altgr = key.ctrl and key.alt and not key.meta and typed ~= nil and typed ~= "" and not string.find(typed, "%c")
-			if key.name == "enter" then
-				submit_prompt(pane)
-			elseif key.name == "escape" then
-				close_layers(pane)
-			elseif altgr then
-				Line.insert(prompt.line, typed :: string)
-			elseif key.ctrl or key.alt or key.meta or not Line.key(prompt.line, key.name, key.text) then
-				return false
-			end
-			return true
-		end
-		if key.ctrl or key.alt or key.meta or key.name == "paste" then
-			return false
-		end
-		local k = key.text or key.name
-		if key.name == "escape" then
-			return back(pane)
-		elseif pane.confirm then
-			if key.name ~= "enter" then
-				return false
-			end
-			go(pane)
-		elseif pane.pick then
-			local pick = pane.pick
-			if key.name == "enter" then
-				choose(pane, pick.index)
-			elseif key.name == "up" or k == "k" then
-				pick.index = math.max(1, pick.index - 1)
-			elseif key.name == "down" or k == "j" then
-				pick.index = math.min(#pick.items, pick.index + 1)
-			else
-				return false
-			end
-		elseif key.name == "up" or k == "k" then
-			move(pane, -1)
-		elseif key.name == "down" or k == "j" then
-			move(pane, 1)
-		elseif k == "r" and client.problem then
-			client.retry()
-		elseif KEY_OF[k] then
-			start(pane, KEY_OF[k], pane.selected)
-		else
-			return false
-		end
-		return true
-	end,
-
-	event = function(pane: Pane, ev: UiEvent, _cx: BlockCx)
-		if ev.ev == "select" and type(ev.item) == "string" then
-			if device_of(ev.item) then
-				pane.selected = ev.item
-				if pane.more and pane.more.box ~= ev.item then
-					pane.more = nil
-				end
-			end
-		elseif ev.ev == "focus" then
-			-- A click in the line: it already has the caret while it shows.
-			if pane.prompt then
-				focus(pane, "dock.prompt.line")
-			end
-		elseif ev.ev == "action" then
-			local act = ev.act
-			if act == "do" and type(ev.value) == "string" then
-				start(pane, ev.value, pane.selected)
-			elseif act == "back" then
-				close_layers(pane)
-			elseif act == "dismiss" then
-				pane.notice, pane.result, pane.more = nil, nil, nil
-			elseif act == "retry" then
-				client.retry()
-			elseif act == "prompt-go" then
-				submit_prompt(pane)
-			elseif act == "confirm-go" then
-				go(pane)
-			elseif act == "pick" then
-				choose(pane, tonumber(ev.value) or 0)
-			elseif type(act) == "string" and View.action(act) and type(ev.item) == "string" and device_of(ev.item) then
-				-- A row's menu: the action is for that row.
-				pane.selected = ev.item
-				start(pane, act, ev.item)
-			end
-		end
-	end,
+	key = key,
+	event = event,
 
 	save = function(pane: Pane): any
-		return { selected = pane.selected }
+		return { selected = pane.selected, view = pane.view, work = pane.work }
 	end,
 })
 
@@ -1116,6 +2063,8 @@ tern.on("message", function(ev: HostMessage, _cx: EffectCx): any
 	end
 	if data.op == "summary" then
 		return summary()
+	elseif data.op == "agents" then
+		return agents_seen(if type(data.window) == "string" then data.window else "", data)
 	elseif data.op == "rpc" and type(data.name) == "string" then
 		client.rpc(data.name, if type(data.args) == "table" then data.args else nil, function(result, err)
 			ev:reply(if err then { ok = false, error = err } else { ok = true, data = result })

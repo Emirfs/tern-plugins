@@ -1,0 +1,11 @@
+# The helper does not start: the pane says why, when it tries again and what checks the setup.
+size 1200 760
+ready
+run "bun boxes/tests/fake_boxd.ts scene down"
+plugins load boxes
+plugins run plugin.boxes.open
+zoom
+plugins expect "Retry now"
+plugins expect "checks the setup"
+wait 600
+shot down

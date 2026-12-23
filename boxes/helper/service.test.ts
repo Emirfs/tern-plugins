@@ -837,3 +837,92 @@ test("a key not read yet is not a missing key; a store that cannot be read says 
   device.event("online");
   await until(async () => (await box()).online);
 });
+
+test("the pane reads a box's wire, its home and what its faults mean", async () => {
+  await addLab();
+  const fieldBox = new FakeFieldBox({ board: "mhi", id: DEVICE });
+  const device = await board(DEVICE, KEY, fieldBox);
+  device.event("online");
+  await until(async () => (await box()).online);
+  const home = (await box()).home as string;
+
+  // The wire: the event as it arrived, what was sent and what came back, in that order; no password.
+  expect(await rpc("command", { box: "Lab", cmd: "GPIO READ 5" })).toMatchObject({ ok: true });
+  await rpc("request", { box: "Lab", message: { type: "wifi", op: "add", ssid: "workshop", pass: "hunter2" } });
+  const wire = await rpc("traffic", { box: "Lab" });
+  const lines = wire.data.lines as { kind: string; text: string; at: string }[];
+  expect(lines.map((line) => line.kind).slice(0, 3)).toEqual(["event", "tx", "rx"]);
+  expect(lines[0]?.text).toStartWith("online ");
+  expect(lines[1]?.text).toBe("GPIO READ 5");
+  expect(lines[3]?.text).toBe("wifi add ssid=workshop pass=•••");
+  expect(JSON.stringify(lines)).not.toContain("hunter2");
+  expect(wire.data).not.toHaveProperty("port");
+  expect((await rpc("traffic", { box: "Lab", limit: 1 })).data.lines).toHaveLength(1);
+
+  // A daemon that starts again shows the newest events of the home until the board speaks.
+  await end();
+  await start();
+  const seeded = (await rpc("traffic", { box: "Lab" })).data.lines as { kind: string; text: string }[];
+  expect(seeded).toHaveLength(1);
+  expect(seeded[0]).toMatchObject({ kind: "event" });
+  expect(seeded[0]?.text).toStartWith("online ");
+
+  // The home: its overview with the cards, a card as its report, a day of the journal, a document, the signal.
+  mkdirSync(join(home, "journal"), { recursive: true });
+  writeFileSync(join(home, "journal", "2026-03-01.md"), "## 09:00 · message\n\nHello.\n\n> Hi.\n");
+  writeFileSync(join(home, "NOTES.md"), "# Lab\n\nPin 5 is the bus enable.\n");
+  writeFileSync(
+    join(home, "protocols", "bus-ab12cd34.json"),
+    JSON.stringify({
+      format: "boxes.protocol/1",
+      id: "ab12cd34",
+      title: "Bus",
+      medium: "bus",
+      examples: ["AA 55 01"],
+      commands: [
+        { name: "on", meaning: "Turns the unit on", status: "verified", evidence: [{ kind: "owner", detail: "it turned on" }] },
+        { name: "off", meaning: "Turns the unit off", status: "guess" },
+      ],
+      confidence: "partial",
+      updatedAt: "2026-03-01T10:00:00.000Z",
+    }),
+  );
+  const overview = await rpc("home", { box: "Lab" });
+  expect(overview.data).toMatchObject({
+    path: home,
+    journal: ["2026-03-01"],
+    cards: [{ id: "ab12cd34", title: "Bus", medium: "bus", confidence: "partial", commands: 2, verified: 1, fields: 0, examples: 1 }],
+  });
+  expect(overview.data.documents.map((doc: { name: string }) => doc.name)).toEqual(["NOTES.md", "README.md"]);
+  const card = await rpc("card", { box: "Lab", id: "ab12cd34" });
+  expect(card.data.markdown).toStartWith("# Bus\n");
+  expect(card.data.markdown).toContain("| on | Turns the unit on |");
+  expect(card.data.json).toBe(join(home, "protocols", "bus-ab12cd34.json"));
+  expect(card.data).not.toHaveProperty("file");
+  expect(await rpc("card", { box: "Lab", id: "nope" })).toEqual({ ok: false, error: "No protocol card nope on this device." });
+  expect((await rpc("journal", { box: "Lab" })).data).toMatchObject({
+    day: "2026-03-01",
+    entries: [{ time: "09:00", trigger: "message", prompt: "Hello.", answer: "Hi." }],
+  });
+  expect((await rpc("document", { box: "Lab", name: "NOTES.md" })).data.text).toContain("Pin 5 is the bus enable.");
+  expect(await rpc("document", { box: "Lab", name: "devices.json" })).toMatchObject({ ok: false });
+  const history = await rpc("history", { box: "Lab", hours: 2 });
+  expect(history.data.signal).toHaveLength(1);
+  expect(history.data.signal[0].value).toBe(-51);
+
+  // What each fault code means, and where to look.
+  const faults = (await rpc("faults")).data.faults;
+  expect(faults.F01).toEqual({
+    title: "The STM32 does not answer",
+    hint: expect.stringContaining("NRST"),
+    severity: "critical",
+  });
+
+  // Serial ports: none on this computer; a link is remembered in the home and shows in the state.
+  expect(await rpc("ports")).toEqual({ ok: true, data: { ports: [] } });
+  expect(await rpc("link", { box: "Lab", port: "COM8" })).toEqual({ ok: true, data: { port: "COM8" } });
+  expect((await box()).port).toBe("COM8");
+  expect(await rpc("serial_reset", { box: "Lab" })).toMatchObject({ ok: false, error: expect.stringContaining("COM8") });
+  expect(await rpc("link", { box: "Lab" })).toEqual({ ok: true, data: {} });
+  expect((await box()).port).toBeUndefined();
+});

@@ -80,6 +80,33 @@ export class ProtocolCards {
     );
   }
 
+  /**
+   * A card as a person reads it: its Markdown report (the file in the home when it is there, else written
+   * from the card) and where its report, sheet and JSON are.
+   */
+  report(
+    device: { id: string; label: string },
+    cardId: string,
+  ): { card: ProtocolCard; markdown: string; file?: string; sheet?: string; json?: string } {
+    const card = this.list(device.id).find((each) => each.id === cardId);
+    if (!card) throw new RequestError(`No protocol card ${cardId} on this device.`);
+    const folder = join(this.#homes.need(device.id), "protocols");
+    const stem = join(folder, `${slugOf(card.title) || "protocol"}-${card.id}`);
+    const there = (file: string) => (statSync(file, { throwIfNoEntry: false })?.isFile() ? file : undefined);
+    const file = there(`${stem}.md`);
+    const sheet = there(`${stem}.xlsx`);
+    const json = there(`${stem}.json`);
+    let markdown: string | undefined;
+    if (file && statSync(file).size <= CARD_BYTES) markdown = readFileSync(file, "utf8").replace(/^\uFEFF/, "");
+    return {
+      card,
+      markdown: markdown ?? cardReport(card, device.label),
+      ...(file ? { file } : {}),
+      ...(sheet ? { sheet } : {}),
+      ...(json ? { json } : {}),
+    };
+  }
+
   /** Adds a card, or updates the one with `id`; returns it as stored. */
   save(device: { id: string; label: string }, input: ProtocolCardInput): ProtocolCard {
     const folder = join(this.#homes.need(device.id), "protocols");

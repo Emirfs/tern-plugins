@@ -346,3 +346,43 @@ do
 	check.same(outcome, { "ok" }, "done")
 	check.eq(h.fetches[#h.fetches].url, "http://127.0.0.1:7431/state", "the state is read afresh")
 end
+
+-- BOXES_HELPER names another program to run in the helper's place: the tests' fake daemon
+do
+	local function cli_with(helper: string?): string
+		local ran: { string } = {}
+		local client = Client.new({
+			run = function(argv, _opts, _cb)
+				ran = argv
+			end,
+			fetch = function() end,
+			timer = function() end,
+			exists = function()
+				return false
+			end,
+			read = function()
+				return nil
+			end,
+			getenv = function(name)
+				return if name == "BOXES_HELPER" then helper else nil
+			end,
+			encode = stub.encode,
+			decode = stub.decode,
+			now = function()
+				return 0
+			end,
+			dir = stub.DIR,
+			data = stub.DATA,
+			windows = true,
+			on_state = function() end,
+			on_change = function() end,
+		})
+		client.start()
+		check.eq(ran[3], "ensure", "the program is run with ensure")
+		return ran[2]
+	end
+	check.eq(cli_with(nil), stub.DIR .. "\\helper\\cli.ts", "the helper's own command line by default")
+	check.eq(cli_with(""), stub.DIR .. "\\helper\\cli.ts", "an empty name is none")
+	check.eq(cli_with("tests/fake_boxd.ts"), stub.DIR .. "\\tests/fake_boxd.ts", "a relative path is in the plugin's folder")
+	check.eq(cli_with("D:\\fakes\\boxd.ts"), "D:\\fakes\\boxd.ts", "an absolute path is taken as it is")
+end

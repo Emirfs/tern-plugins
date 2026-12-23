@@ -1,0 +1,15 @@
+# No boxes: the pane says what a box is and how to add one. The form makes nothing here: it is closed again.
+size 1200 760
+ready
+run "bun boxes/tests/fake_boxd.ts scene empty"
+plugins load boxes
+plugins run plugin.boxes.open
+zoom
+plugins expect "No boxes yet"
+plugins expect "Import a devices.json"
+wait 1000
+shot empty
+type "n"
+wait 800
+shot add-new
+key Escape

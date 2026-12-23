@@ -1,9 +1,13 @@
 # boxes
 
-Your ESP boards ("boxes") in one Tern pane: which are online, their faults and events, and the things you do
-to one from a desk: read its status, send it a command line, put text on its display, look at its Wi-Fi, take
-a photo, update its firmware. The boards sit anywhere on the internet and talk through public MQTT brokers in
-end-to-end encrypted envelopes; nothing but this plugin and its helper is needed on your computer.
+Your ESP boards ("boxes") in one Tern pane: the boxes on the left, the selected one on the right, with a
+view for each thing you do with it. **Status** says how it is doing, **Chat** talks to the box's own agent,
+**Control** sends it commands and shows the wire, **Protocols** has the protocol cards worked out on it,
+**Work** is the journal of what its agent did, **Files** is its home folder. The boards sit anywhere on the
+internet and talk through public MQTT brokers in end-to-end encrypted envelopes; nothing but this plugin and
+its helper is needed on your computer.
+
+![The Boxes pane over made-up boxes: the Status view of a box that is updating its firmware, with its board, signal, uptime, firmware and newest events](docs/screenshot.png)
 
 Agents get the same boards as tools, and a script or a wake check can ask what happened since it last looked.
 
@@ -32,6 +36,7 @@ Then, from the command palette (`Ctrl+Shift+P`):
    - *A new box*: type its name; the helper makes an id and a key and shows the key **once** (Enter copies
      it). Flash both into the board.
    - Many at once: **Boxes: import devices.json** takes the path of a `devices.json` (ids, labels and keys).
+   The pane's **Add box** menu (`a`) offers the same three.
 3. The box shows as online as soon as its first authenticated message arrives, and as offline 150 seconds
    after its last one.
 
@@ -41,39 +46,75 @@ signing key (the path of its PEM file; the key itself goes to the credential sto
 
 ## The pane
 
-- The head counts the boxes and shows each broker's state.
-- The table has one row per box: online or offline, name, board, firmware, signal, when it was last heard
-  (counting on), its active faults and a firmware update's stage and progress.
-- Under it (beside it in a wide pane) is the selected box: firmware, Wi-Fi, address, uptime, boots and the
-  last reset's reason, the STM32's state, each active fault with since when, how often and the board's detail,
-  its newest events, and the last status read.
+The head names the pane, counts the boxes (`2 of 3 online · 1 fault`) and shows the brokers as badges; **Add
+box** and **Refresh** sit at its end.
 
-| Key | On the selected box |
+In a wide pane (170 columns or more) the boxes are a list on the left, with a filter over it: each row has
+the board's mark, the box's name and one line in plain words (`Online · 0.8.2 · strong signal`, `Offline for
+2 h`, `Updating esp 0.9.0 · upload 42%`), and the code of its fault. In a narrower pane the list folds into a
+select at the end of the box's header, so half a screen still shows the whole box.
+
+The selected box has a header (name, status in words, the path of its home folder, a **More** menu) and six
+views as tabs:
+
+| View | Shows | Does |
+| --- | --- | --- |
+| **Status** | The board drawn as its two chips with the link between them, signal, uptime, firmware and last seen as numbers, each active fault as a card with what the board said and where to look, the firmware with the newer releases, the signal over the last 6 hours, the last status read, the newest events (repeats folded into one row with a count) | Read status, update the firmware or cancel a running update, read earlier events |
+| **Chat** | The conversation of the box's agent, its tool calls a line each, whether it is working, idle or waiting for your answer | Write to it (the first message starts it), stop its turn, open its pane |
+| **Control** | The wire: every request, reply and event over MQTT and what the board prints on its linked serial port, newest at the end | Read status, ping, text for the display, a command line with history, Wi-Fi (list, scan, switch, add, forget), a photo (the arm box), restart through USB; pause and filter the wire |
+| **Protocols** | The protocol cards in the box's home, each with how much of it is verified, and the selected card as its report | Open the report or the sheet; ask the agent for a card when there is none |
+| **Work** | The journal by day (what started each piece of work, the steps, the answer), the notebook `NOTES.md`, the agent's `MEMORY.md` | Pick a day, open the file |
+| **Files** | The home folder as a tree, the newest photos of its `camera` folder | Open a file in Tern, copy the path, open the folder, open a terminal there |
+
+### The box's agent
+
+A box's agent is a coding agent (omp, or whatever Tern's settings start) that works in the box's home folder.
+The first message you send in **Chat** starts it, as its own tab in a session named **Boxes**, with a briefing
+in front of your words: which box it looks after, where its notes, memory and protocol cards are, that it
+keeps a journal, and the rules of the tools. The session and pane you were in stay shown. Later messages go
+into the running agent; when its pane still holds an unsent message the chat says "Not sent" and keeps your
+text. An agent that ended is started again with your next message, and an omp agent takes up its last
+conversation (`--resume`). An agent you started yourself in a box's home folder is that box's agent too.
+
+The agent writes the journal the **Work** view reads: `journal/<YYYY-MM-DD>.md`, one `## HH:MM · message`
+section for each request, the request under it, one ``- HH:MM `tool` what`` line for each step (a `- failed:
+…` line under a failed one), and its answer as `> ` lines.
+
+### Keys
+
+| Key | Does |
 | --- | --- |
-| `↑` `↓` (or `k` `j`) | Select a box |
-| `s` | Read its status now (`STATUS` and `STM STATUS`) |
-| `c` | Send a command line |
-| `d` | Show text on its display (`\|` between rows; 6 rows of 21 characters) |
-| `w` / `W` | List its saved Wi-Fi networks / scan for networks |
-| `u` / `U` | Switch it to a saved network / make it forget one |
-| `p` | Take a photo (the arm box) and open it |
-| `f` / `x` | Update its firmware (pick a release) / cancel the running update |
-| `n` / `a` / `b` | Rename it / its other names / which board is behind it |
-| `o` / `y` / `e` | Open its home folder / copy its id / read 50 more events |
-| `Delete` | Remove it from the list (its key is deleted, its home folder is kept) |
-| `r` | Try the helper again now, while it is not answering |
-| `Esc` | Back out: a question first, then the last reply |
+| `Tab` / `Shift+Tab` (or `]` / `[`) | Next / previous view |
+| `↑` `↓` | Select a box |
+| `/` | Filter the boxes (in Control: the wire) |
+| `j` `k` | Move in the view's own list: a card, a day, a file |
+| `Enter` | Open what is selected; send what is typed; say yes to a question |
+| `Esc` | Back out one layer: a question or a form, a menu, a field, a filter, the last notice |
+| `r` | Read everything again; try the helper again while it is not answering |
+| `a` / `m` | The **Add box** menu / the box's **More** menu (rename, other names, board type, serial port, copy id, open home folder, remove) |
+| `n` / `Delete` | Rename the box / remove it (its key is deleted, its home folder is kept) |
+| Status: `s` `u` `x` `e` | Read status / update firmware / cancel the update / earlier events |
+| Chat: `Enter` `Shift+Enter` `x` `g` | Send / new line / stop its turn / open its pane (the last two outside the field) |
+| Control: `c` `s` `p` `d` `w` `Space` | Command line (`↑` `↓` bring back what was sent) / read status / ping / display text / the Wi-Fi menu / pause the wire |
+| Protocols: `o` | Open the card's report |
+| Work: `←` `→` `o` | Journal, notebook, memory / open the file |
+| Files: `o` `t` `y` `←` `→` | Open the folder / a terminal there / copy the path / the photos |
 
-Every action is also a button on the selected box and an entry in a row's right-click menu.
+The keys of the view on screen are also listed at the pane's foot, and every action is a button or a menu
+row with its key on it.
 
 **Nothing changes a board without a question.** A command line that does more than read (the helper knows
-the firmware's command list), text for the display, a Wi-Fi change and a firmware update or its cancelling
-are shown first, exactly as they will be sent; `Enter` sends, `Esc` does not. Removing a box asks the same
-way. Reads go out at once. For an offline box the pane refuses what needs the board and says since when it is
-offline. What the helper or the board refuses is shown in the pane in the helper's own words.
+the firmware's command list), text for the display, a Wi-Fi change, a restart, a firmware update or its
+cancelling are shown first in a strip at the pane's foot, exactly as they will be sent; `Enter` sends, `Esc`
+does not. Removing a box asks the same way. A Wi-Fi password is typed as dots and never shown in the
+question or the wire. Reads go out at once and their replies show in the wire. For an offline box the
+buttons that need the board are off and say since when it is offline; its wire, cards, journal and files
+still read. What the helper or the board refuses is shown in the helper's own words.
 
-The line of text and the question are part of the pane itself, so they work wherever the pane shows: a
-second window, the web client, the phone.
+A new box's key is shown once, in a sheet that stays until you copy it or close it on purpose.
+
+Forms, questions and menus are part of the pane itself, so they work wherever the pane shows: a second
+window, the web client, the phone. Starting and writing to an agent needs a desktop window of Tern.
 
 ## Commands
 
@@ -133,7 +174,8 @@ settings, not here.
 | `boxd.log` there | The helper's log, kept under 1 MiB |
 | `cursors.json` there | What each `news` cursor has already reported |
 | Each box's key, the firmware signing key | The operating system's credential store, service `tern-boxes`. Never in a file, a log or an answer |
-| Each box's history | Its home folder under the homes folder: `events/<day>.jsonl`, notes, photos, protocol cards |
+| Each box's history | Its home folder under the homes folder: `events/<day>.jsonl`, `journal/<day>.md`, `NOTES.md`, `MEMORY.md`, `camera/` photos, `protocols/` cards |
+| Which agent is a box's | The plugin's key-value store in Tern (`agents`): the pane, the omp conversation file and the command of the last one |
 
 ## How it works
 
@@ -143,10 +185,25 @@ first starts it: the pane, the command line, an agent's tool. It keeps running w
 are recorded and `news` has something to tell.
 
 The Tern half never talks MQTT. `lib/client.luau` runs `bun helper/cli.ts ensure`, reads the port from the
-health answer and follows the helper's state by long poll; `lib/view.luau` turns that state into what the
-pane shows; `host.luau` is the pane; `window.luau` has the commands, the status segment and Carly's tools,
-and asks the host half for everything. When the helper stops answering, the pane says so and tries `ensure`
-again after 1 second, then 2, 4 … up to 60.
+health answer and follows the helper's state by long poll. `host.luau` is the pane: it keeps what each view
+reads (and reads it again while the view shows), handles keys and events, and draws with the modules in
+`ui/` (`page` for the frame, one module for each view) over the words and numbers of `lib/view.luau`.
+`window.luau` has the commands, the status segment and Carly's tools, and asks the host half for everything.
+When the helper stops answering, the pane says so and tries `ensure` again after 1 second, then 2, 4 … up
+to 60.
+
+What the views read comes from `/rpc` operations of the helper beside the ones the tools use: `home` (a
+home's cards, journal days, documents, photos and file tree), `card` (a protocol card as its report),
+`journal` (a day as entries), `document` (`NOTES.md`, `MEMORY.md`, `README.md`), `history` (the signal and
+the drops of the last hours, from the recorded events), `traffic` (the wire of a box: the last 400 lines the
+daemon saw, kept in memory and started from the box's recorded events), `faults` (each fault code's title and where to look), `ports`, `link` and
+`serial_reset` (the serial ports of this computer, the one linked to a box, a restart through it).
+
+Agents belong to windows, so the two halves share the chat: every second while a Chat view shows (every 2.5
+seconds otherwise) `window.luau` tells the host half which agents its window has and the conversations the
+host half asked for, and gets back what to do: start an agent, hand it a message, stop its turn, show its
+pane, open a terminal. `lib/chat.luau` has the briefing and decides which agent is a box's. Which pane and
+which omp conversation belong to a box is remembered in the plugin's key-value store.
 
 ## Upkeep
 
@@ -164,20 +221,42 @@ version) and bun:
 ```sh
 lune run boxes/tests/run.luau
 bun test boxes/helper
+lune run scripts/scenes.luau boxes
 ```
 
-The first covers `lib/` and runs both halves under a stub of Tern's runtime with a fake helper behind them: a
-box going offline, a helper that stops and comes back, a changing command held until its confirmation and
-sent once, an offline box refused without a call. The second covers the helper against fake brokers and
-boards.
+The first covers `lib/` and runs both halves under a stub of Tern's runtime with a fake helper behind them:
+each view over a fixture, a box going offline, a helper that stops and comes back, a changing command held
+until its confirmation and sent once, an offline box refused without a call, an agent started with its
+briefing and a message a busy pane did not take. The second covers the helper against fake brokers and
+boards, and its reading of a home.
+
+The third loads the plugin in a headless Tern and plays the scenarios in `tests/*.txt`: the six views of an
+online box in a narrow and in a wide pane, a box with faults, an offline box, no boxes, a helper that does
+not start. Each scenario leaves a shot of every view it visits under `%TEMP%/tern-plugins-scenes/boxes/shots`.
+Nothing in them is real:
+
+- `tests/smoke.json` sets `BOXES_HELPER=tests/fake_boxd.ts`: the pane runs that program in the helper's
+  place. It is a fake `boxd` on port 17431 with three made-up boxes (one updating, one with faults, one
+  offline), no MQTT and no credential store; their homes are real folders in the temporary directory, read by
+  the helper's own code. `bun boxes/tests/fake_boxd.ts scene fleet|empty|down` picks what it shows, `stop`
+  ends it (the scenes run does).
+- `BOXES_AGENTS=tests/agents.json` has the window half report the made-up agents and conversations of that
+  file instead of the window's own. With it nothing is ever started, asked or stopped: a scenario cannot
+  reach a real agent.
+
+`BOXES_HELPER` and `BOXES_AGENTS` are for tests only; a path in them is relative to the plugin's folder
+unless it is absolute. The README's screenshot is the `status` shot of `tests/views.txt`.
 
 ## Limits
 
 - One computer runs the helper. Two computers with the same boxes would both answer the boards.
 - The boards must run firmware that speaks device protocol v1 (the `fieldai/<id>/up|down` topics); fault
   codes and the STM32's state need ESP firmware 0.7.0 or later.
-- The pane adds no Wi-Fi network (a password would have to be typed into a pane every window shows) and does
-  not open a box's own access point; agents have `device_wifi` for both.
-- The arm, key labelling, the serial port, flashing over USB and network cameras have no place in the pane:
-  they are tools for agents only.
+- The pane does not open a box's own access point; agents have `device_wifi` for that.
+- The firmware has no restart command: the pane restarts a box through its linked USB serial port only.
+- The arm, key labelling, flashing over USB and network cameras have no place in the pane: they are tools for
+  agents only (ask the box's agent in Chat).
+- The chat shows the last 40 messages of the agent's conversation and reaches agents in desktop windows on
+  this computer; the agent's pane has the whole conversation. The wire is the daemon's memory: after a restart
+  of the daemon it holds the box's recorded events, not the requests and replies from before.
 - Carly's tools exist in desktop windows only.
