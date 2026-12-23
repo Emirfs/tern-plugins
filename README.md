@@ -5,7 +5,7 @@ plugin is its own folder: install only the ones you want.
 
 | Plugin | In one line |
 | --- | --- |
-| [boxes](#boxes) | ESP boards over MQTT: each box's status, its own agent to talk to, the wire and commands, the protocols worked out on it, its home folder; and the same boards as tools for agents |
+| [boxes](#boxes) | ESP boards over MQTT: each box's status, its bot to talk to, the wire and commands, the protocols worked out on it, its home folder; and the same boards as tools for agents |
 | [bots](#bots) | Teammates with a name and a job: you write to them, they ask when they need you, and what they start by themselves is a list of routines |
 | [talk](#talk) | Agents in Tern panes write to each other, with a loop guard and a pane of their threads |
 | [todo-jira](#todo-jira) | The Jira issues assigned to you as Jira's own board, Jira tools for agents, every write logged with an undo |
@@ -52,12 +52,13 @@ thing you do with it.
 
 - **Status**: the board drawn, its signal, uptime, firmware and last word, each active fault with where to
   look, a firmware update with its progress, and the newest events with repeats folded into one line.
-- **Chat**: the box's own agent. It works in the box's home folder, with the box's notebook, memory and
-  protocol cards; the first message starts it, and its conversation is read and written from the pane.
+- **Chat**: the box's bot, a bot of the [bots](#bots) plugin: the one you picked for the box, else the one
+  that works in the box's home folder. It is the same conversation the Bots pane shows; you write to it and
+  answer its questions here, and a box without a bot gets one with one key. Boxes starts no agent itself.
 - **Control**: the live wire (MQTT events and replies, the serial port's lines), a command line, and the
   frequent actions. Nothing changes a board without a question that shows exactly what will be sent.
-- **Protocols**, **Work**, **Files**: the protocol cards worked out on the box, the journal of what was done
-  on it, and its home folder.
+- **Protocols**, **Work**, **Files**: the protocol cards worked out on the box, what its bot did with the
+  box's notebook beside it, and its home folder.
 - A small Bun helper holds the one MQTT link, records every event in the box's home folder and keeps running
   when Tern closes. Keys live in the operating system's credential store.
 - `bun helper/cli.ts news --cursor <name>` prints what happened since that cursor last asked and nothing when
@@ -84,6 +85,9 @@ agent that Tern wakes when there is something to do. Between wakes nothing runs 
   edit its `bot.json`, though it stays one readable file.
 - A wake goes into the bot's pane, or starts its agent in a session named `Bots`; an omp bot resumes its last
   conversation. At most two bots work at once on their own initiative.
+- Every agent is a bot. Another plugin that needs one shows that bot and writes to it through documented
+  files in the bots' data folder: a box's chat in [boxes](#boxes) is its bot, and [talk](#talk) delivers
+  agents' messages the same way.
 
 [Details](bots/README.md)
 

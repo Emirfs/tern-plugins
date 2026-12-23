@@ -64,6 +64,12 @@ loading, a block type is missing, a helper does not start or the pane stays empt
 - `tests/smoke.json` (optional) gives the run an environment and a command to run afterwards. `boxes` uses
   both: its helper gets a port of its own, and is stopped once the scenario ended. `todo-jira` uses it to run
   its backend over a made-up Jira.
+- Where two plugins meet, a scenario runs them together: `boxes/tests/withbots.txt` picks a bot for a box,
+  writes to it and opens it in the Bots pane. `plugins load` replaces what was loaded before, so name the
+  other plugin under `"with"` in `tests/smoke.json`: for the run the script copies them side by side into
+  `.scenes/<plugin>/`, which the scenario loads (`plugins load .scenes/boxes`), and empties the other
+  plugin's saved state as well. A headless Tern starts agents and commands for real: such a scenario runs
+  Bots over its made-up crew (`TERN_BOTS_SEED`), which records and shows only.
 - A headless Tern keeps a loaded plugin's data in a scratch folder of its own and does not empty it between
   runs; the script empties it before each plugin's run, so a scenario always starts from no saved state.
 - A `shot <name>` step writes a picture of the window (`<temp>/tern-plugins-scenes/<plugin>/shots/`): look at
@@ -73,8 +79,14 @@ loading, a block type is missing, a helper does not start or the pane stays empt
 ## Rules that keep it cheap
 
 - **A plugin is one folder and nothing outside it.** `tern plugin install` copies only that folder. A plugin
-  never reads another plugin's files at run time; two plugins meet through a documented file (`talk` wakes a
-  bot by writing a file into `bots`' data folder) or a command line (`bots` runs `boxes`' `news` as a check).
+  never reads another plugin's package at run time; two plugins meet through documented files in a data
+  folder (`talk` and `boxes` write to a bot through `bots`' data folder, and `boxes` reads its bot's
+  conversation there: "For other plugins and programs" in `bots/README.md`) or a command line (`bots` runs
+  `boxes`' `news` as a check). Where two plugins meet, a test under `scripts/tests/` runs the two sides
+  against each other (`test_box_bot.luau`).
+- **One owner for one thing.** Every agent is a bot of `bots`: another plugin that needs an agent for
+  something of its own (a box) shows that bot and writes to it, and keeps no chat, memory or agent start of
+  its own.
 - **No dependencies at run time.** Luau on Tern's API, Python's standard library, Bun's built-ins.
 - **Shared code is copied, and the check keeps the copies identical.** `shared/mcp_stdio.py` is the original;
   change it there, copy it over `<plugin>/mcp_stdio.py`, run the check.

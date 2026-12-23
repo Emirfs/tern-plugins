@@ -3,4 +3,5 @@
 local check = require("./check")
 require("./test_api")
 require("./test_agents")
+require("./test_box_bot")
 print(`all {check.count} checks passed`)
