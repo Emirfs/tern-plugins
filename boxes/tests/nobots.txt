@@ -1,0 +1,21 @@
+# No Bots plugin on this machine: the Chat view says what is missing and how to get it, the Work view's
+# Activity points there, and every other view works as before.
+size 1200 760
+ready
+run "bun boxes/tests/fake_boxd.ts scene nobots"
+plugins load boxes
+plugins run plugin.boxes.open
+zoom
+plugins expect "2 of 3 online"
+key Tab
+plugins expect "Chat is the box's bot"
+plugins expect "tern plugin install github.com/Emirfs/tern-plugins/bots"
+wait 800
+shot chat-no-plugin
+key Tab
+plugins expect "Events and replies over MQTT"
+key Tab
+key Tab
+plugins expect "That needs the Bots plugin"
+wait 800
+shot work-no-plugin

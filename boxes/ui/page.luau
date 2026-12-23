@@ -2,6 +2,8 @@
 -- The page around a box's views: the head row, the boxes on the left (or a select when the pane is narrow),
 -- the selected box's header and tabs, the states with nothing to show, the dock and the sheets over the pane.
 
+local Bot = require("../lib/bot")
+local Chat = require("./chat")
 local Kit = require("./kit")
 local Line = require("../lib/line")
 local Model = require("../lib/model")
@@ -250,17 +252,16 @@ end
 
 function Page.nav(c: Kit.Ctx): Node
 	local cards = if c.data and c.data.home.value then #c.data.home.value.cards else 0
-	local agent = c.talk and c.talk.agent
+	local bot = Bot.badge(c.crew and c.crew.bot)
 	local items: { any } = {}
 	for _, id in Model.VIEWS do
 		-- A count or a state rides on the tab as its badge.
 		local badge: string? = nil
 		if id == "protocols" and cards > 0 then
 			badge = tostring(cards)
-		elseif id == "chat" and agent and agent.state == "working" then
-			badge = "working"
-		elseif id == "chat" and agent and agent.state == "waiting_input" then
-			badge = "asks you"
+		elseif id == "chat" then
+			-- Its bot's state, when there is something to say.
+			badge = bot
 		end
 		table.insert(items, { id = id, label = Model.VIEW_TITLES[id], badge = badge })
 	end
@@ -272,10 +273,10 @@ end
 
 local VIEW_HINTS: { [string]: { Kit.Hint } } = {
 	status = {},
-	chat = { { keys = { "enter" }, what = "write" } },
+	chat = {},
 	control = { { keys = { "w" }, what = "Wi-Fi and more" } },
 	protocols = { { keys = { "j", "k" }, what = "card" } },
-	work = { { keys = { "left", "right" }, what = "journal, notebook, memory" }, { keys = { "j", "k" }, what = "day" } },
+	work = { { keys = { "left", "right" }, what = "activity, notebook" }, { keys = { "j", "k" }, what = "day" } },
 	files = { { keys = { "j", "k" }, what = "file" }, { keys = { "enter" }, what = "open" }, { keys = { "left", "right" }, what = "photo" } },
 }
 
@@ -293,7 +294,8 @@ local function legend(c: Kit.Ctx): Node
 	elseif pane.menu then
 		hints = { { keys = { "up", "down" }, what = "choose" }, { keys = { "enter" }, what = "do it" }, { keys = { "esc" }, what = "close" } }
 	elseif pane.focus == "draft" then
-		hints = { { keys = { "enter" }, what = "send" }, { keys = { "shift", "enter" }, what = "new line" }, { keys = { "esc" }, what = "leave the field" }, { keys = { "tab" }, what = "views" } }
+		local asked = c.crew and c.crew.bot and c.crew.bot.ask
+		hints = { { keys = { "enter" }, what = if asked then "answer" else "send" }, { keys = { "shift", "enter" }, what = "new line" }, { keys = { "esc" }, what = "leave the field" }, { keys = { "tab" }, what = "views" } }
 	elseif pane.focus == "command" then
 		hints = { { keys = { "enter" }, what = "send" }, { keys = { "up", "down" }, what = "earlier commands" }, { keys = { "esc" }, what = "leave the field" }, { keys = { "tab" }, what = "views" } }
 	elseif pane.focus then
@@ -306,9 +308,29 @@ local function legend(c: Kit.Ctx): Node
 		hints = { { keys = { "tab" }, what = "views" }, { keys = { "up", "down" }, what = "box" } }
 		local own: { Kit.Hint } = VIEW_HINTS[pane.view] or {}
 		for _, hint in own do
-			-- Only the journal has days.
-			if not (hint.what == "day" and pane.work ~= "journal") then
+			if pane.view == "work" and hint.keys[1] == "left" then
+				-- The parts this home has.
+				local names: { string } = {}
+				for _, id in Model.work_shown(c.data and c.data.home.value) do
+					table.insert(names, string.lower(Model.WORK_TITLES[id]))
+				end
+				table.insert(hints, { keys = hint.keys, what = table.concat(names, ", ") })
+			elseif not (hint.what == "day" and pane.work ~= "journal") then
+				-- Only the journal has days.
 				table.insert(hints, hint)
+			end
+		end
+		if pane.view == "chat" then
+			local crew = c.crew
+			local bot = crew and crew.bot
+			if bot then
+				table.insert(hints, { keys = { "enter" }, what = "write" })
+				if bot.ask and #bot.ask.choices > 0 then
+					table.insert(hints, { keys = { "1", tostring(math.min(9, #bot.ask.choices)) }, what = "answer" })
+				end
+				table.insert(hints, { keys = { "b" }, what = "open in Bots" })
+			elseif crew and crew.there then
+				table.insert(hints, { keys = { "enter" }, what = "give it a bot" })
 			end
 		end
 		if c.wide then
@@ -350,6 +372,11 @@ function Page.dock(c: Kit.Ctx): Node
 			ui.node("text", { key = "text", grow = 1, basis = 0, spans = { ui.span(pane.notice.text, if bad then "error" else "") } }),
 			ui.button("", { key = "close", size = "sm", variant = "quiet", icon = "x", title = "Dismiss (esc)", actions = { click = "dismiss" } }),
 		}))
+	end
+	if c.device and not confirm and not pane.form and not pane.pick and not pane.secret then
+		for _, node in Chat.composer(c, c.device) do
+			table.insert(children, node)
+		end
 	end
 	table.insert(children, legend(c))
 	return ui.node("col", { gap = "sm" }, children)

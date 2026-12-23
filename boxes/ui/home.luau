@@ -1,5 +1,5 @@
 --!strict
--- The three views that read a box's home folder: Protocols (what the agents worked out), Work (the journal,
+-- The three views that read a box's home folder: Protocols (what was worked out), Work (what its bot did,
 -- the notebook, the memory) and Files (the folder itself and its photos).
 
 local Kit = require("./kit")
@@ -102,9 +102,9 @@ function Home.protocols(c: Kit.Ctx, device: Model.Device, data: Model.BoxData, p
 				key = "none",
 				icon = "doc",
 				title = "No protocol cards yet",
-				text = "A protocol card is what an agent worked out about one protocol on this box (an air conditioner's RF frames, a bus): its commands, fields and example frames, each a guess until it is proven. An agent writes one with the protocol_card tool.",
+				text = "A protocol card is what an agent worked out about one protocol on this box (an air conditioner's RF frames, a bus): its commands, fields and example frames, each a guess until it is proven. The box's bot (or any agent with the boxes tools) writes one with the protocol_card tool.",
 			}, {
-				ui.button("Ask its agent", { key = "ask", icon = "sparkle", keys = { "enter" }, actions = { click = "do=ask-protocol" } }),
+				ui.button("Ask its bot", { key = "ask", icon = "sparkle", keys = { "enter" }, actions = { click = "do=ask-protocol" } }),
 			}),
 		})
 	end
@@ -195,7 +195,7 @@ local function journal(c: Kit.Ctx, device: Model.Device, data: Model.BoxData, ho
 			key = "journal",
 			icon = "history",
 			title = "No journal yet",
-			text = "The journal is one file a day in the home's journal folder: what was asked of this box's agent, what it did and what it answered. Its agent writes it as it works.",
+			text = "The journal is the record from before this box had a bot: one file a day in the home's journal folder. Nothing writes it any more.",
 		})
 	end
 	local loaded = data.journal[day]
@@ -216,19 +216,63 @@ local function journal(c: Kit.Ctx, device: Model.Device, data: Model.BoxData, ho
 	else
 		body = Kit.loading("day", "text", 8)
 	end
+	local about = Kit.muted("The record from before this box had a bot. Nothing writes it any more: what its bot does is under Activity.", "about")
 	if not c.wide then
-		return ui.node("col", { key = "journal" }, { body })
+		return ui.node("col", { key = "journal", gap = "md" }, { about, body })
 	end
 	local items: { Node } = {}
 	for _, each in home.journal do
 		table.insert(items, ui.node("item", { key = each, label = View.day_label(each, c.now), value = { ui.span(each, "mono") }, icon = "clock" }))
 	end
-	return ui.node("row", { key = "journal", gap = "lg", align = "start" }, {
-		ui.node("col", { key = "pick", min = { w = "30ch" }, max = { w = "36ch" }, basis = 0.22 }, {
-			ui.node("list", { key = "days", selected = `{path}.journal.pick.days.{day}`, max = { lines = 24 } }, items),
+	return ui.node("col", { key = "journal", gap = "md" }, {
+		about,
+		ui.node("row", { key = "days", gap = "lg", align = "start" }, {
+			ui.node("col", { key = "pick", min = { w = "30ch" }, max = { w = "36ch" }, basis = 0.22 }, {
+				ui.node("list", { key = "days", selected = `{path}.journal.days.pick.days.{day}`, max = { lines = 24 } }, items),
+			}),
+			body,
 		}),
-		body,
 	})
+end
+
+local ACTIVITY_COLS: { Col } = {
+	{ id = "when", head = "When", mono = true, priority = 8 },
+	{ id = "what", head = "What", priority = 9 },
+	{ id = "text", head = "In words", grow = 1, priority = 7 },
+}
+local ACTIVITY_SHOWN = 100
+
+-- What the box's bot did, newest first, from the Bots plugin's record of it.
+local function activity(c: Kit.Ctx, device: Model.Device): Node
+	local crew = c.crew
+	local bot = crew and crew.bot
+	if not crew or not bot then
+		local why = if crew and crew.there
+			then `{device.label} has no bot yet: what its bot does is listed here once it has one.`
+			else "What the box's bot does is listed here. That needs the Bots plugin."
+		return Kit.row("activity", { gap = "md", wrap = true }, {
+			Kit.muted(why, "about"),
+			ui.button("See Chat", { key = "chat", size = "sm", variant = "quiet", actions = { click = "do=to-chat" } }),
+		})
+	elseif not crew.acts_read then
+		return Kit.loading("activity", "rows", 6)
+	end
+	local rows: { { Cell } | TableRow } = {}
+	for i = 1, math.min(#crew.acts, ACTIVITY_SHOWN) do
+		local act = crew.acts[i]
+		local words: { Span | string } = { ui.span(act.text) }
+		if act.detail then
+			table.insert(words, ui.span("  " .. act.detail, "muted"))
+		end
+		table.insert(rows, { id = "a" .. i, cells = { Kit.time(act.at, c.now), { text = act.what, dot = act.tone }, words } })
+	end
+	local children: { Node } = {
+		Kit.with(ui.table(ACTIVITY_COLS, rows, { empty = `Nothing on the record yet: every wake of {bot.name}, what started it and what it wrote down is listed here.` }), { key = "table" }),
+	}
+	if #crew.acts > ACTIVITY_SHOWN then
+		table.insert(children, Kit.muted(`…and {#crew.acts - ACTIVITY_SHOWN} older entries, in Bots.`, "more"))
+	end
+	return ui.node("col", { key = "activity", gap = "sm" }, children)
 end
 
 local function document(c: Kit.Ctx, data: Model.BoxData, which: string, path: string): Node
@@ -241,9 +285,7 @@ local function document(c: Kit.Ctx, data: Model.BoxData, which: string, path: st
 	end
 	local doc = loaded.value
 	if doc.text == "" then
-		local what = if which == "notes"
-			then "The notebook is what was learned about this board, kept by its agents with the device_notes tool (or by you, as a file)."
-			else "The memory is the agent's own working notes: what it is doing, where it stopped and what comes next."
+		local what = "The notebook is what was learned about this board, kept by its bot with the device_notes tool (or by you, as a file)."
 		return ui.node("empty", { key = "doc", icon = "note", title = `{name} is empty`, text = what })
 	end
 	local children: { Node } = {}
@@ -260,7 +302,7 @@ end
 --- The file the Work view's "Open file" opens.
 function Home.work_file(pane: Model.Pane, device: Model.Device, data: Model.BoxData): string?
 	local sep = if device.home and string.find(device.home, "\\", 1, true) then "\\" else "/"
-	if not device.home then
+	if not device.home or pane.work == "activity" then
 		return nil
 	elseif pane.work == "journal" then
 		local day = Home.day(pane, device.id, data.home.value)
@@ -274,9 +316,10 @@ function Home.work(c: Kit.Ctx, device: Model.Device, data: Model.BoxData, path: 
 	if not home then
 		return ui.node("col", { key = "work" }, { waiting :: Node })
 	end
-	local which = c.pane.work
+	local shown = Model.work_shown(home)
+	local which = if table.find(shown, c.pane.work) then c.pane.work else shown[1]
 	local tabs: { any } = {}
-	for _, id in Model.WORK do
+	for _, id in shown do
 		table.insert(tabs, { id = id, label = Model.WORK_TITLES[id] })
 	end
 	local right: { Node } = {}
@@ -288,16 +331,25 @@ function Home.work(c: Kit.Ctx, device: Model.Device, data: Model.BoxData, path: 
 		end
 		table.insert(right, ui.node("select", { key = "day", variant = "quiet", label = "Day", size = "sm", value = day, options = options }))
 	end
-	local file = Home.work_file(c.pane, device, data)
-	table.insert(right, ui.button("Open file", {
-		key = "open",
-		size = "sm",
-		icon = "doc",
-		keys = { "o" },
-		disabled = if file then false else "There is no file yet.",
-		actions = { click = "do=open-work" },
-	}))
-	local view = if which == "journal" then journal(c, device, data, home, path) else document(c, data, which, path)
+	if which == "activity" then
+		if c.crew and c.crew.bot then
+			table.insert(right, ui.button("All of it in Bots", { key = "bots", size = "sm", icon = "sparkle", keys = { "b" }, actions = { click = "do=bot-activity" } }))
+		end
+	else
+		local file = Home.work_file(c.pane, device, data)
+		table.insert(right, ui.button("Open file", {
+			key = "open",
+			size = "sm",
+			icon = "doc",
+			keys = { "o" },
+			disabled = if file then false else "There is no file yet.",
+			actions = { click = "do=open-work" },
+		}))
+	end
+	local view = if which == "activity"
+		then activity(c, device)
+		elseif which == "journal" then journal(c, device, data, home, path)
+		else document(c, data, which, path)
 	return ui.node("col", { key = "work", gap = "md" }, {
 		Kit.row("bar", { justify = "between", wrap = true }, {
 			ui.node("tabs", { key = "which", variant = "segmented", active = which, items = tabs }),

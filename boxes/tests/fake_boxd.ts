@@ -6,8 +6,15 @@
  *
  *   bun tests/fake_boxd.ts ensure          start it (or find it) and print its health, as `cli.ts ensure` does
  *   bun tests/fake_boxd.ts stop            stop it and forget the scene
- *   bun tests/fake_boxd.ts scene <name>    fleet (three boxes, the default), empty (no boxes), down (`ensure` fails)
+ *   bun tests/fake_boxd.ts scene <name>    fleet (three boxes, the default), nobots (the same without a Bots
+ *                                          plugin), withbots (the same beside the real Bots plugin: no
+ *                                          made-up folder is named), empty (no boxes), down (`ensure` fails)
  *   bun tests/fake_boxd.ts serve           the daemon itself (what `ensure` starts)
+ *
+ * It also makes up the data folder of the Bots plugin, `bots` beside its homes, as that plugin would have
+ * written it: Bench's bot with a conversation and a record of what it did, Greenhouse's bot with a question
+ * that waits, no bot for Roof. Its state names the folder (`fixtureBots`), and the pane reads and writes
+ * there instead of the real one: nothing takes what the pane writes, and no agent is behind it.
  *
  * The pane runs it instead of the helper when `BOXES_HELPER=tests/fake_boxd.ts` (see `tests/smoke.json`). The
  * port is `BOXES_PORT`, else `--port N`, else 17431: never the real daemon's 7431.
@@ -26,7 +33,7 @@ import { eventText, replyText, requestText, Traffic } from "../helper/traffic.ts
 import type { DeviceEvent, DeviceJob } from "../helper/types.ts";
 
 const FAKE_PORT = 17431;
-const SCENES = ["fleet", "empty", "down"] as const;
+const SCENES = ["fleet", "nobots", "withbots", "empty", "down"] as const;
 type Scene = (typeof SCENES)[number];
 
 const args = process.argv.slice(2);
@@ -182,6 +189,7 @@ class FakeService {
   scene: Scene = "fleet";
   devices: Fake[] = [];
   readonly homesDir = join(root, "homes");
+  readonly botsDir = join(root, "bots");
   homes = new DeviceHomes({ root: this.homesDir });
   cards = new ProtocolCards({ homes: this.homes });
   reader = new HomeReader({ homes: () => this.homes });
@@ -212,7 +220,9 @@ class FakeService {
     this.cards = new ProtocolCards({ homes: this.homes });
     this.reader = new HomeReader({ homes: () => this.homes });
     this.traffic = new Traffic();
-    this.devices = scene === "fleet" ? this.#fleet() : [];
+    this.devices = scene === "fleet" || scene === "nobots" || scene === "withbots" ? this.#fleet() : [];
+    rmSync(this.botsDir, { recursive: true, force: true });
+    if (scene === "fleet") this.#bots(Date.now());
     this.bump();
   }
 
@@ -447,8 +457,123 @@ class FakeService {
     this.traffic.seed(deviceId, older);
   }
 
-  state(): State {
+  /** The Bots plugin's data folder as that plugin would have left it, for the boxes of the fleet. */
+  #bots(now: number): void {
+    const at = (minutesAgo: number) => Math.floor((now - minutesAgo * MINUTE) / 1000);
+    const lines = (entries: object[]) => `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
+    const bench = this.homes.need(BENCH);
+    const greenhouse = this.homes.need(GREENHOUSE);
+    const question = {
+      id: "q-7c1e",
+      text: "The STM32 has not answered since this morning. I can pulse its reset line once more, or leave it for you to look at the wiring first. Which one?",
+      choices: ["Pulse its reset line", "Leave it, I will look", "Ask me again tomorrow"],
+    };
+    for (const dir of ["wake", "requests", "answers", "bots/bench", "bots/greenhouse", "bots/planner"]) {
+      mkdirSync(join(this.botsDir, dir), { recursive: true });
+    }
+    writeFileSync(
+      join(this.botsDir, "bots.json"),
+      JSON.stringify({
+        v: 1,
+        bots: [
+          {
+            handle: "planner",
+            name: "Planner",
+            role: "Keeps the week's plan",
+            enabled: true,
+            paused: false,
+            state: "idle",
+            folder: join(root, "elsewhere"),
+          },
+          {
+            handle: "bench",
+            name: "Bench",
+            role: "Looks after the box Bench",
+            enabled: true,
+            paused: false,
+            state: "idle",
+            job: "You look after the ESP box Bench.",
+            last_wake: { at: new Date(now - 100 * MINUTE).toISOString(), trigger: "owner" },
+            waiting: 0,
+            // The same folder as the box's home, written the other way round.
+            folder: `${bench.replaceAll("\\", "/")}/`,
+          },
+          {
+            handle: "greenhouse",
+            name: "Greenhouse",
+            role: "Looks after the box Greenhouse",
+            enabled: true,
+            paused: false,
+            state: "idle",
+            folder: greenhouse,
+            ask: { ...question, at: new Date(now - 12 * MINUTE).toISOString() },
+          },
+        ],
+      }),
+    );
+    writeFileSync(
+      join(this.botsDir, "bots", "bench", "chat.jsonl"),
+      lines([
+        { at: at(26 * 60), kind: "routine", op: "added", by: "owner", text: "Every morning at 08:00, check the box and say what changed" },
+        { at: at(210), kind: "owner", text: "Work out the bus protocol and keep a protocol card." },
+        {
+          at: at(190),
+          kind: "bot",
+          via: "tell",
+          text: "The bus is alive: 9600 baud, a 13-byte frame every 4 s from the remote and the unit's answer 40 ms later.\n\nI opened the card **Wired remote bus** and proved two commands:\n\n- **Power on**: the unit beeped and the photo shows its flap open.\n- **Mode cool**: the unit answered `81` with mode `03`.\n\nFan speed and swing are in the card as guesses; byte 9 needs another look.",
+        },
+        { at: at(185), kind: "ask", id: "q-51aa", text: "May I send the swing command to see what byte 9 does? The flap will move.", choices: ["Yes, send it", "Not now"] },
+        { at: at(180), kind: "answer", ask: "q-51aa", text: "Not now" },
+        { at: at(120), kind: "wake", trigger: "schedule", text: "Check the box and say what changed" },
+        { at: at(118), kind: "bot", via: "turn", text: "Nothing changed since yesterday: online, strong signal, no faults." },
+        { at: at(100), kind: "owner", text: "Why did it drop off Wi-Fi this morning?" },
+        {
+          at: at(95),
+          kind: "bot",
+          via: "tell",
+          text: "It was offline from 08:12 to 08:19: the access point restarted (every box on it dropped at the same second). The board itself is fine: no reset, the uptime kept counting.",
+        },
+      ]),
+    );
+    writeFileSync(
+      join(this.botsDir, "bots", "bench", "activity.jsonl"),
+      lines([
+        { at: at(26 * 60 + 5), kind: "setup", text: "Made by Boxes.", detail: "Looks after the box Bench" },
+        { at: at(26 * 60), kind: "routine", text: "You added a routine.", detail: "Every morning at 08:00, check the box and say what changed" },
+        { at: at(210), kind: "wake", text: "You wrote to it.", detail: "Work out the bus protocol and keep a protocol card." },
+        { at: at(190), kind: "told", text: "It told you what it found.", detail: "The bus is alive: 9600 baud, a 13-byte frame every 4 s…" },
+        { at: at(186), kind: "recipe", text: "It saved a recipe.", detail: "decode-a-bus-frame" },
+        { at: at(185), kind: "ask", text: "It asked you.", detail: "May I send the swing command to see what byte 9 does?" },
+        { at: at(184), kind: "turn", text: "Its turn took 24 min." },
+        { at: at(180), kind: "answer", text: "You answered.", detail: "Not now" },
+        { at: at(120), kind: "wake", text: "A routine started it.", detail: "Check the box and say what changed" },
+        { at: at(118), kind: "turn", text: "Its turn took 2 min." },
+        { at: at(100), kind: "wake", text: "You wrote to it.", detail: "Why did it drop off Wi-Fi this morning?" },
+        { at: at(97), kind: "failure", text: "A tool call failed.", detail: "device_command STATUS: Bench did not answer within 8 s" },
+        { at: at(95), kind: "turn", text: "Its turn took 5 min." },
+      ]),
+    );
+    writeFileSync(
+      join(this.botsDir, "bots", "greenhouse", "chat.jsonl"),
+      lines([
+        { at: at(40), kind: "owner", text: "What is this box doing right now?" },
+        { at: at(36), kind: "bot", via: "tell", text: "It is online on a very weak signal (-83 dBm), and its STM32 does not answer: fault **F01** since this morning, three times." },
+        { at: at(12), kind: "ask", ...question },
+      ]),
+    );
+    writeFileSync(
+      join(this.botsDir, "bots", "greenhouse", "activity.jsonl"),
+      lines([
+        { at: at(40), kind: "wake", text: "You wrote to it.", detail: "What is this box doing right now?" },
+        { at: at(12), kind: "ask", text: "It asked you.", detail: question.text },
+      ]),
+    );
+  }
+
+  state(): State & { fixtureBots?: string } {
     return {
+      // `withbots` names none: the pane then reads the folder of the Bots plugin that is loaded beside it.
+      ...(this.scene === "withbots" ? {} : { fixtureBots: this.botsDir }),
       rev: this.rev,
       brokers:
         this.devices.length === 0
@@ -712,7 +837,8 @@ function wordsOf(label: string, event: DeviceEvent): string {
 
 async function serve(): Promise<void> {
   mkdirSync(root, { recursive: true });
-  const service = new FakeService(sceneNow() === "empty" ? "empty" : "fleet");
+  const first = sceneNow();
+  const service = new FakeService(first === "down" ? "fleet" : first);
   const json = (body: unknown, status = 200) =>
     new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8" } });
   const server = Bun.serve({
@@ -739,7 +865,7 @@ async function serve(): Promise<void> {
       }
       if (route === "POST /scene") {
         const { scene } = (await request.json().catch(() => ({}))) as { scene?: Scene };
-        service.reset(scene === "empty" ? "empty" : "fleet");
+        service.reset(SCENES.find((each) => each === scene && each !== "down") ?? "fleet");
         return json({ ok: true });
       }
       if (route === "POST /stop") {
@@ -815,6 +941,6 @@ switch (args[0]) {
     break;
   }
   default:
-    console.error("Usage: bun tests/fake_boxd.ts ensure | stop | scene <fleet|empty|down> | serve   [--port N]");
+    console.error("Usage: bun tests/fake_boxd.ts ensure | stop | scene <fleet|nobots|empty|down> | serve   [--port N]");
     process.exitCode = 1;
 }

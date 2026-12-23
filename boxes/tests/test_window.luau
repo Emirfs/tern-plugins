@@ -1,5 +1,5 @@
 --!strict
--- The window half under a stub runtime: the status segment, the commands, Carly's tools.
+-- The window half under a stub runtime: the status segment, the commands, Carly's tools, the terminal link.
 local check = require("./check")
 local stub = require("./stub")
 
@@ -257,115 +257,13 @@ do
 	check.eq(count(w, "status"), 0, "nothing was sent")
 end
 
----------------------------------------------------------------------------
--- The boxes' agents
-
--- The window reports its agents, watches what a Chat view shows, and does what the host half asks
+-- The pane's "Terminal here" is a link this half claims: a terminal on this machine, in that folder
 do
 	local w = stub.window(ROOT)
-	w.agents = {
-		{ pane = 7, state = "working", cwd = "C:\\boxes\\Bench", command = "omp", model = "big", last_message = "Reading its status.", omp_session_file = "C:\\sessions\\bench.jsonl" },
-		{ pane = 2 ^ 44 + 3, state = "idle", cwd = "/srv/app" },
-	}
-	w.transcripts[7] = {
-		{ role = "user", text = "Hello", tools = {} },
-		{ role = "assistant", text = "It is idle.", tools = { { name = "device_status", target = "Bench", status = "done" }, { name = "bash", target = "bun test", status = "error" } } },
-	}
-	w.advance(700)
-	local first = waiting(w, "agents")
-	check.eq(first.data.window, "w1", "the window names itself")
-	check.same(first.data.agents, { { pane = 7, state = "working", cwd = "C:\\boxes\\Bench", command = "omp", model = "big", last = "Reading its status.", session = "C:\\sessions\\bench.jsonl" } }, "its agents, this machine's only")
-	check.same(first.data.transcripts, {}, "no conversation is read before the host half asks for one")
-
-	-- The host half asks for pane 7's conversation: a Chat view shows it.
-	w.reply(first, { ok = true, chatting = true, watch = { 7, 8 }, jobs = {}, homes = "C:\\boxes" })
-	w.advance(2500)
-	local second = waiting(w, "agents")
-	check.eq(second.data.transcripts["8"], false, "a conversation that cannot be read is said to be so")
-	check.same(second.data.transcripts["7"], {
-		{ role = "user", text = "Hello", tools = {} },
-		{ role = "assistant", text = "It is idle.", tools = { "device_status Bench", "bash bun test · failed" } },
-	}, "the watched conversation, each tool call folded to a line")
-
-	-- A message for a running agent: tried once, and the host half hears at once what became of it.
-	w.ask_status = "busy"
-	w.reply(second, { ok = true, chatting = true, watch = { 7 }, jobs = { { id = "j1", kind = "ask", pane = 7, text = "And now?" } } })
-	check.same(w.asked, { { pane = 7, text = "And now?" } }, "the text is handed to the agent's pane")
-	local third = waiting(w, "agents")
-	check.same(third.data.results, { { id = "j1", status = "busy" } }, "busy is reported as busy, at once")
-
-	-- An outcome the host half did not hear goes again.
-	w.reply(third, nil, "timed out")
-	w.advance(1000)
-	local fourth = waiting(w, "agents")
-	check.same(fourth.data.results, { { id = "j1", status = "busy" } }, "an outcome that was not heard is sent again")
-
-	-- Stop, show, a terminal, and a thing it does not know.
-	w.reply(fourth, { ok = true, chatting = true, watch = {}, jobs = {
-		{ id = "j2", kind = "interrupt", pane = 7 },
-		{ id = "j3", kind = "focus", pane = 7 },
-		{ id = "j4", kind = "terminal", cwd = "C:\\boxes\\Bench" },
-		{ id = "j5", kind = "dance", pane = 7 },
-		{ id = "j6", kind = "ask" },
-	} })
-	check.same(w.interrupted, { 7 }, "interrupt stops the agent's turn")
-	check.eq(w.focused[#w.focused], 7, "focus shows its pane")
-	check.same(w.terminals, { { host = "local", cwd = "C:\\boxes\\Bench" } }, "a terminal opens in the home, on this machine")
-	local fifth = waiting(w, "agents")
-	check.same(fifth.data.results, {
-		{ id = "j2" },
-		{ id = "j3" },
-		{ id = "j4" },
-		{ id = "j5", error = 'The window half does not know "dance".' },
-		{ id = "j6", error = "The job names no pane." },
-	}, "each job's outcome, a failure in words")
-end
-
--- Starting a box's agent: its own tab in the Boxes session, and the owner stays where he was
-do
-	local w = stub.window(ROOT)
-	w.advance(700)
-	w.reply(waiting(w, "agents"), { ok = true, chatting = true, watch = {}, jobs = {
-		{ id = "s1", kind = "start", cwd = "C:\\boxes\\Bench", prompt = "BRIEFING\n\nHello", name = "Bench" },
-	} })
-	check.eq(w.sessions[2].name, "Boxes", "a Boxes session is made the first time")
-	check.same(w.started[1], { prompt = "BRIEFING\n\nHello", cwd = "C:\\boxes\\Bench", how = "replace_if_alone" }, "the agent takes the new session's empty tab, in the box's home")
-	check.eq(w.tab_names[141], "Bench", "its tab is named after the box")
-	check.eq(w.shown, 1, "and the session the owner was in is shown again")
-	local told = waiting(w, "agents")
-	check.same(told.data.results, { { id = "s1", pane = 41 } }, "the host half hears which pane it is")
-
-	-- The next box joins the session as another tab; a resumed omp keeps its command.
-	w.reply(told, { ok = true, chatting = true, watch = {}, jobs = {
-		{ id = "s2", kind = "start", cwd = "C:\\boxes\\Roof", prompt = "Go on", name = "Roof", command = "omp --resume C:/sessions/roof.jsonl" },
-		{ id = "s3", kind = "start", cwd = "C:\\boxes\\Roof" },
-	} })
-	check.eq(#w.sessions, 2, "no second Boxes session")
-	check.same(w.started[2], { prompt = "Go on", cwd = "C:\\boxes\\Roof", command = "omp --resume C:/sessions/roof.jsonl", how = "tab" }, "a tab beside the first")
-	check.eq(w.shown, 1, "the owner's session again")
-	check.same(waiting(w, "agents").data.results, { { id = "s2", pane = 42 }, { id = "s3", error = "The start has no folder or no message." } }, "a start without a message is refused")
-end
-
--- BOXES_AGENTS: made-up agents for the tests; with them nothing is ever started or asked
-do
-	local path = stub.DIR .. "\\tests\\agents.json"
-	local w = stub.window(ROOT, { BOXES_AGENTS = "tests\\agents.json" }, {
-		[path] = stub.encode({
-			agents = { { pane = 901, state = "idle", cwd = "$HOMES\\bench", session = "$HOMES\\bench\\s.jsonl" } },
-			transcripts = { ["901"] = { { role = "assistant", text = "Made up.", tools = {} } } },
-		}),
-	})
-	w.agents = { { pane = 7, state = "working", cwd = "C:\\Work" } }
-	w.advance(700)
-	local first = waiting(w, "agents")
-	check.same(first.data.agents, {}, "before the homes folder is known no agent is reported")
-	w.reply(first, { ok = true, chatting = true, watch = { 901 }, homes = "D:\\Boxes", jobs = {
-		{ id = "f1", kind = "start", cwd = "D:\\Boxes\\bench", prompt = "Hello" },
-		{ id = "f2", kind = "ask", pane = 901, text = "Hello" },
-	} })
-	check.eq(#w.started + #w.asked, 0, "a fixture's agents are never started or asked")
-	local second = waiting(w, "agents")
-	check.same(second.data.agents, { { pane = 901, state = "idle", cwd = "D:\\Boxes\\bench", session = "D:\\Boxes\\bench\\s.jsonl" } }, "the made-up agents, in the homes folder")
-	check.same(second.data.transcripts, { ["901"] = { { role = "assistant", text = "Made up.", tools = {} } } }, "and their conversations")
-	check.truthy(has(second.data.results[1].error, "fixture"), "each job says why nothing happened")
+	local link = w.link :: (any, any) -> any
+	check.same(link({ url = "tern-boxes:terminal/C%3A%5Cboxes%5CBench%20two", pane = 3, mods = {} }, w.cx()), { handled = true }, "the link is claimed")
+	check.same(w.terminals, { { host = "local", cwd = "C:\\boxes\\Bench two" } }, "and a terminal opens in the folder it names")
+	check.eq(link({ url = "tern-bots:bot/bench", pane = 3, mods = {} }, w.cx()), nil, "another plugin's link is left to that plugin")
+	check.eq(link({ url = "https://example.net/", pane = 3, mods = {} }, w.cx()), nil, "and an ordinary link to Tern")
+	check.eq(#w.terminals, 1, "neither opens anything here")
 end

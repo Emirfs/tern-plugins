@@ -1,5 +1,5 @@
 # The same pane across a whole screen: the boxes are a list on the left, the selected box on the right.
-# Made-up boxes and agents, as in views.txt.
+# Made-up boxes and a made-up Bots folder, as in views.txt. The one message written is taken by nobody.
 size 2400 760
 ready
 run "bun boxes/tests/fake_boxd.ts scene fleet"
@@ -15,10 +15,15 @@ plugins expect "Signal, last 6 hours"
 wait 1500
 shot status
 key Tab
-plugins expect "Open its pane"
+plugins expect "Open in Bots"
 plugins expect "Why did it drop off Wi-Fi this morning?"
 wait 1500
 shot chat
+type "Is the flap open now"
+key Enter
+wait 11000
+plugins expect "Not taken"
+shot chat-not-taken
 key Tab
 plugins expect "Events and replies over MQTT"
 wait 2500
@@ -28,8 +33,8 @@ plugins expect "Open report"
 wait 1500
 shot protocols
 key Tab
-plugins expect "Why did it drop off Wi-Fi this morning?"
-wait 1000
+plugins expect "All of it in Bots"
+wait 1500
 shot work
 key Tab
 plugins expect "Copy path"
@@ -41,3 +46,18 @@ key Down
 plugins expect "no answer to 3 pings"
 wait 1000
 shot status-faults
+# The box after it is offline and has no bot: what to do about that, and the bots to pick one from.
+key Down
+key Tab
+plugins expect "No bot looks after Roof yet"
+wait 800
+shot chat-none
+type "u"
+wait 800
+shot chat-pick
+key Escape
+# Back on the box with faults: its bot asks something.
+key Up
+plugins expect "The STM32 has not answered since this morning"
+wait 1000
+shot chat-question

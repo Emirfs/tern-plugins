@@ -2,7 +2,8 @@
 	"env": {
 		"BOXES_PORT": "17431",
 		"BOXES_HELPER": "tests/fake_boxd.ts",
-		"BOXES_AGENTS": "tests/agents.json"
+		"TERN_BOTS_SEED": "tests/fixture"
 	},
+	"with": ["bots"],
 	"after": ["bun", "boxes/tests/fake_boxd.ts", "stop"]
 }

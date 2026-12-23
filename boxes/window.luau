@@ -1,16 +1,10 @@
 --!strict
--- Window half: the palette commands, the status segment, Carly's tools, and the boxes' agents.
+-- Window half: the palette commands, the status segment, Carly's tools, and the one link the pane opens
+-- that only a window can follow (`tern-boxes:terminal/<folder>`: a terminal in a box's home folder).
 --
 -- It never talks to the helper itself: everything goes to the host half (`cx.hosts:send`), which holds
 -- the one link to it. What the status segment and Carly's context line say is the host's summary, asked
 -- for every few seconds, because a formatter cannot wait for an answer.
---
--- Agents are reached only from a window, so this half is the pane's hands there: about once a second it
--- tells the host half which agents it sees (and what the ones a Chat view shows have said), and does what
--- the answer asks: start a box's agent as a tab of the "Boxes" session, hand an agent a message, stop its
--- turn, show its pane, open a terminal in a home folder.
-
-local Chat = require("./lib/chat")
 
 local KIND = "boxes.panel"
 local OPEN = "plugin.boxes.open"
@@ -85,290 +79,29 @@ end
 tern.timer(300, poll)
 
 ---------------------------------------------------------------------------
--- The boxes' agents
+-- Links
 
-local AGENTS_MS = 1000
--- Slower while no pane shows a Chat view: nothing is waiting to be seen.
-local AGENTS_IDLE_MS = 2500
-local AGENTS_ASK_MS = 5000
--- The host this window's own machine is, as `cx.hosts` names it; a pane id from 2^44 up is a remote host's.
-local LOCAL = "local"
-local REMOTE_PANES = 2 ^ 44
+local TERMINAL = "tern-boxes:terminal/"
 
-type Job = {
-	id: string,
-	kind: string,
-	pane: number?,
-	text: string?,
-	name: string?,
-	cwd: string?,
-	prompt: string?,
-	command: string?,
-}
-
--- What the host half last asked this window to watch, and the outcomes it has not heard yet.
-local watch: { number } = {}
-local results: { any } = {}
-local chatting = false
-local session_name = Chat.SESSION
-local messages_kept = Chat.MESSAGES
-local agents_asked: number? = nil
-
--- A file of made-up agents and conversations (`BOXES_AGENTS`, a path relative to the plugin's folder unless
--- absolute): what a test shows instead of this window's agents. With it nothing is started, asked or
--- stopped. `$HOMES` in an agent's folder stands for the homes folder, which the host half names.
-local fixture: { agents: { any }, transcripts: { [string]: any } }? = nil
-local homes_dir: string? = nil
-do
-	local path = tern.getenv("BOXES_AGENTS")
-	if path and path ~= "" then
-		if not (string.find(path, "^%a:[/\\]") or string.find(path, "^[/\\]")) then
-			path = tern.plugin.dir .. (if tern.runtime.os == "windows" then "\\" else "/") .. path
-		end
-		local ok, doc = pcall(function(): any
-			return tern.json.decode(tern.fs.read(path :: string))
-		end)
-		if not ok then
-			tern.log.warn("boxes: the agents fixture could not be read", tostring(doc))
-		end
-		fixture = {
-			agents = if ok and type(doc) == "table" and type(doc.agents) == "table" then doc.agents else {},
-			transcripts = if ok and type(doc) == "table" and type(doc.transcripts) == "table" then doc.transcripts else {},
-		}
-	end
+local function unescape(text: string): string
+	return (string.gsub(text, "%%(%x%x)", function(hex: string): string
+		return string.char(tonumber(hex, 16) :: number)
+	end))
 end
 
-local function first_line(value: any): string
-	return string.match(tostring(value), "^[^\r\n]*") or ""
-end
-
-local function agents_listed(cx: WindowCx): { any }
-	local seen: { any } = {}
-	if fixture then
-		local homes = homes_dir
-		local made_up: { any } = if homes then fixture.agents else {}
-		for _, agent in made_up do
-			local copy = table.clone(agent)
-			for _, field in { "cwd", "session" } do
-				if type(copy[field]) == "string" then
-					copy[field] = string.gsub(copy[field], "^%$HOMES", function(): string
-						return homes :: string
-					end)
-				end
-			end
-			table.insert(seen, copy)
-		end
-		return tern.json.array(seen)
+-- The pane's "Terminal here": a terminal on this machine, in the folder the link names.
+tern.route.link(function(link: LinkRequest, cx: WindowCx): RouteDecision?
+	if string.sub(link.url, 1, #TERMINAL) ~= TERMINAL then
+		return nil
 	end
-	for _, block in cx.agents:list() do
-		-- Only this machine's panes: the homes are on this machine.
-		if block.pane < REMOTE_PANES then
-			table.insert(seen, {
-				pane = block.pane,
-				state = block.state,
-				cwd = block.cwd,
-				command = block.command,
-				model = block.model,
-				last = if block.last_message then Chat.cut(block.last_message, Chat.TEXT_CHARS) else nil,
-				session = block.omp_session_file,
-				error = block.delivery_error,
-			})
-		end
-	end
-	return tern.json.array(seen)
-end
-
--- The conversations of the watched panes, their tool calls folded to a line each; `false` for one that
--- cannot be read.
-local function transcripts(cx: WindowCx): { [string]: any }
-	local out: { [string]: any } = {}
-	for _, pane in watch do
-		if fixture then
-			out[tostring(pane)] = fixture.transcripts[tostring(pane)] or false
-			continue
-		end
-		local ok, said = pcall(function(): { AgentMessage }
-			return cx.agents:transcript(pane, { last = messages_kept })
-		end)
-		if ok then
-			local messages = {}
-			for _, message in said do
-				local tools: { string } = {}
-				for _, tool in message.tools do
-					table.insert(tools, Chat.tool_line(tool))
-				end
-				table.insert(messages, { role = message.role, text = Chat.cut(message.text, Chat.TEXT_CHARS), tools = tern.json.array(tools) })
-			end
-			out[tostring(pane)] = tern.json.array(messages)
-		else
-			-- Said, so the pane stops waiting for it.
-			out[tostring(pane)] = false
-		end
-	end
-	return out
-end
-
--- Starts a box's agent as its own tab in this machine's Boxes session, and puts the session and the focus
--- back where they were: an agent starting must not take the owner away from what he is looking at.
-local function start_agent(cx: WindowCx, job: Job): number
-	local cwd, prompt = job.cwd, job.prompt
-	if not cwd or not prompt then
-		error("The start has no folder or no message.", 0)
-	end
-	local shown = cx.sessions:current()
-	local focused = cx.session:focused()
-	local here: number? = nil
-	for _, host in cx.hosts:list() do
-		if host.kind == "local" then
-			here = host.id
-		end
-	end
-	local home: ManagedSession? = nil
-	for _, session in cx.sessions:list() do
-		if session.name == session_name and session.host == here then
-			home = session
-			break
-		end
-	end
-	local ok, result = pcall(function(): number
-		local how: "tab" | "replace_if_alone" = "tab"
-		if not home then
-			if shown.host ~= here then
-				-- A session is made on the host that is shown: this machine first.
-				cx.hosts:switch(LOCAL)
-			end
-			-- A new session comes with one empty tab: the agent takes it.
-			cx.sessions:create({ name = session_name, cwd = cwd })
-			how = "replace_if_alone"
-		elseif home.id ~= shown.id then
-			cx.sessions:switch(home.id)
-		end
-		local pane = cx.agents:start({ prompt = prompt, cwd = cwd, command = job.command, how = how })
-		if pane >= REMOTE_PANES then
-			-- Not on this machine after all: the home folder is not there.
-			pcall(function()
-				cx.agents:stop(pane)
-			end)
-			error("Its agent would have started on a remote host.", 0)
-		end
-		local tab = cx.session:tab_of(pane)
-		if tab and job.name then
-			cx.layout:name_tab(tab, job.name)
-		end
-		return pane
-	end)
-	pcall(function()
-		if cx.sessions:current().id ~= shown.id then
-			cx.sessions:switch(shown.id)
-		end
-		if focused and cx.session:focused() ~= focused then
-			cx.layout:focus(focused)
-		end
+	local cwd = unescape(string.sub(link.url, #TERMINAL + 1))
+	local ok, err = pcall(function()
+		cx.hosts:terminal("local", { cwd = cwd })
 	end)
 	if not ok then
-		error(result, 0)
+		cx:toast("error", "Boxes: no terminal could be opened", string.match(tostring(err), "^[^\r\n]*"))
 	end
-	return result
-end
-
--- Does one thing the host half asked for and says how it went.
-local function do_job(cx: WindowCx, job: Job): any
-	local result: { [string]: any } = { id = job.id }
-	if fixture then
-		result.error = "The agents here are a fixture (BOXES_AGENTS): nothing was sent"
-		return result
-	end
-	local ok, err = (pcall :: any)(function()
-		local pane = job.pane
-		if job.kind == "start" then
-			result.pane = start_agent(cx, job)
-		elseif job.kind == "terminal" then
-			cx.hosts:terminal(LOCAL, { cwd = job.cwd })
-		elseif not pane then
-			error("The job names no pane.", 0)
-		elseif job.kind == "ask" then
-			result.status = cx.agents:try_ask(pane, job.text or "").status
-		elseif job.kind == "interrupt" then
-			cx.agents:interrupt(pane)
-		elseif job.kind == "focus" then
-			cx.layout:focus(pane)
-		else
-			error(`The window half does not know "{job.kind}".`, 0)
-		end
-	end)
-	if not ok then
-		result.error = first_line(err)
-	end
-	return result
-end
-
-local function sync(cx: WindowCx)
-	-- One exchange at a time; an answer that never came does not stop the next ones for good.
-	if agents_asked and os.time() - agents_asked < 2 * AGENTS_ASK_MS / 1000 then
-		return
-	end
-	agents_asked = os.time()
-	local sent = results
-	results = {}
-	local message = {
-		op = "agents",
-		window = cx:window_key(),
-		agents = agents_listed(cx),
-		transcripts = transcripts(cx),
-		results = tern.json.array(sent),
-	}
-	local ok, pending = pcall(function(): Awaitable<any>
-		return cx.hosts:send(nil, message, { timeout_ms = AGENTS_ASK_MS })
-	end)
-	if not ok then
-		agents_asked = nil
-		table.move(sent, 1, #sent, #results + 1, results)
-		return
-	end
-	pending:next(function(answer: any, _err: string?, fresh: WindowCx?)
-		agents_asked = nil
-		if type(answer) ~= "table" or answer.ok ~= true then
-			-- The host half did not hear the outcomes: they go again.
-			table.move(sent, 1, #sent, #results + 1, results)
-			return
-		end
-		watch = if type(answer.watch) == "table" then answer.watch else {}
-		homes_dir = if type(answer.homes) == "string" then answer.homes else homes_dir
-		chatting = answer.chatting == true
-		if type(answer.session) == "string" and answer.session ~= "" then
-			session_name = answer.session
-		end
-		if type(answer.last) == "number" then
-			messages_kept = answer.last
-		end
-		local did = false
-		for _, job in if type(answer.jobs) == "table" then answer.jobs else {} do
-			if fresh and type(job) == "table" and type(job.id) == "string" and type(job.kind) == "string" then
-				table.insert(results, do_job(fresh, job))
-				did = true
-			end
-		end
-		if did and fresh then
-			-- The host half hears at once what became of it.
-			sync(fresh)
-		end
-	end)
-end
-
-local function agents_tick(cx: WindowCx?)
-	tern.timer(if chatting or #results > 0 then AGENTS_MS else AGENTS_IDLE_MS, agents_tick)
-	if cx then
-		sync(cx)
-	end
-end
-tern.timer(600, agents_tick)
-
--- An agent that starts or ends a turn shows in the pane at once.
-tern.on("agent_state", function(_ev: AgentStateEvent, cx: WindowCx)
-	sync(cx)
-end)
-tern.on("agent_finished", function(_ev: AgentFinishedEvent, cx: WindowCx)
-	sync(cx)
+	return { handled = true }
 end)
 
 tern.chrome.status(function(_pane: StatusPaneInfo): { StatusSegment }?

@@ -1,5 +1,5 @@
-# A box with faults, a box that is offline, and a box whose agent is at work or was never started.
-# Made-up boxes and agents, as in views.txt. No step sends a chat message.
+# A box with faults whose bot asks something, and a box that is offline and has no bot.
+# Made-up boxes and a made-up Bots folder, as in views.txt. No step writes to a bot.
 size 1200 760
 ready
 run "bun boxes/tests/fake_boxd.ts scene fleet"
@@ -8,7 +8,7 @@ plugins run plugin.boxes.open
 zoom
 plugins expect "2 of 3 online"
 
-# Greenhouse: two faults, each with where to look; its agent is working.
+# Greenhouse: two faults, each with where to look; its bot waits on an answer.
 key Down
 plugins expect "Very weak signal"
 plugins expect "no answer to 3 pings"
@@ -17,9 +17,9 @@ wait 1000
 shot faults
 key Tab
 plugins expect "What is this box doing right now?"
-plugins expect "Stop"
+plugins expect "The STM32 has not answered since this morning"
 wait 1000
-shot chat-working
+shot chat-question
 key Tab
 key Tab
 key Tab
@@ -32,9 +32,15 @@ plugins expect "Offline, last seen"
 wait 1000
 shot offline
 key Tab
-plugins expect "Roof has no agent yet"
+plugins expect "No bot looks after Roof yet"
+plugins expect "Give it a bot"
 wait 600
 shot chat-none
+# The bots to pick one from; closed again without a pick.
+type "u"
+wait 800
+shot chat-pick
+key Escape
 key Tab
 plugins expect "Events and replies over MQTT"
 wait 1500

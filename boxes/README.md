@@ -1,9 +1,9 @@
 # boxes
 
 Your ESP boards ("boxes") in one Tern pane: the boxes on the left, the selected one on the right, with a
-view for each thing you do with it. **Status** says how it is doing, **Chat** talks to the box's own agent,
+view for each thing you do with it. **Status** says how it is doing, **Chat** talks to the box's bot,
 **Control** sends it commands and shows the wire, **Protocols** has the protocol cards worked out on it,
-**Work** is the journal of what its agent did, **Files** is its home folder. The boards sit anywhere on the
+**Work** is what its bot did, **Files** is its home folder. The boards sit anywhere on the
 internet and talk through public MQTT brokers in end-to-end encrypted envelopes; nothing but this plugin and
 its helper is needed on your computer.
 
@@ -19,6 +19,10 @@ Agents get the same boards as tools, and a script or a wake check can ask what h
   (`"bun": "<path>"`), then on `PATH`, then at `~/.bun/bin/bun` (`bun.exe` on Windows).
 
 No other program, no `npm install`, no account.
+
+The **Chat** view and the Activity part of **Work** show the box's bot, which the
+[bots](../bots/README.md) plugin owns (`tern plugin install github.com/Emirfs/tern-plugins/bots`). Without
+it the Chat view says what is missing, and everything else works.
 
 ## Install and the first box
 
@@ -60,25 +64,48 @@ views as tabs:
 | View | Shows | Does |
 | --- | --- | --- |
 | **Status** | The board drawn as its two chips with the link between them, signal, uptime, firmware and last seen as numbers, each active fault as a card with what the board said and where to look, the firmware with the newer releases, the signal over the last 6 hours, the last status read, the newest events (repeats folded into one row with a count) | Read status, update the firmware or cancel a running update, read earlier events |
-| **Chat** | The conversation of the box's agent, its tool calls a line each, whether it is working, idle or waiting for your answer | Write to it (the first message starts it), stop its turn, open its pane |
+| **Chat** | Your conversation with the box's bot as the Bots plugin keeps it: what you wrote, what it said, its questions with their choices, a marker where a routine or another agent woke it; its name, `@handle`, role, where it works, and its state in words (Working since …, Waiting on you, Idle, Paused, Off, Needs fixing with what is wrong) | Write to it, answer its open question (a choice, or by writing), stop its turn, open its pane, open it in Bots, pick another bot for the box |
 | **Control** | The wire: every request, reply and event over MQTT and what the board prints on its linked serial port, newest at the end | Read status, ping, text for the display, a command line with history, Wi-Fi (list, scan, switch, add, forget), a photo (the arm box), restart through USB; pause and filter the wire |
 | **Protocols** | The protocol cards in the box's home, each with how much of it is verified, and the selected card as its report | Open the report or the sheet; ask the agent for a card when there is none |
-| **Work** | The journal by day (what started each piece of work, the steps, the answer), the notebook `NOTES.md`, the agent's `MEMORY.md` | Pick a day, open the file |
+| **Work** | **Activity**: what the box's bot did, newest first (when, what, in words). **Notebook**: `NOTES.md`. **Journal**: only for a home that has journal days, the record from before the box had a bot; nothing writes it any more | Open the bot's whole record in Bots, open the notebook or a day's file, pick a day |
 | **Files** | The home folder as a tree, the newest photos of its `camera` folder | Open a file in Tern, copy the path, open the folder, open a terminal there |
 
-### The box's agent
+### The box's bot
 
-A box's agent is a coding agent (omp, or whatever Tern's settings start) that works in the box's home folder.
-The first message you send in **Chat** starts it, as its own tab in a session named **Boxes**, with a briefing
-in front of your words: which box it looks after, where its notes, memory and protocol cards are, that it
-keeps a journal, and the rules of the tools. The session and pane you were in stay shown. Later messages go
-into the running agent; when its pane still holds an unsent message the chat says "Not sent" and keeps your
-text. An agent that ended is started again with your next message, and an omp agent takes up its last
-conversation (`--resume`). An agent you started yourself in a box's home folder is that box's agent too.
+Boxes has no agent of its own. Every agent is a **bot** of the Bots plugin: a named teammate with a job, a
+kept conversation, lessons, recipes and routines. A box's bot is
 
-The agent writes the journal the **Work** view reads: `journal/<YYYY-MM-DD>.md`, one `## HH:MM · message`
-section for each request, the request under it, one ``- HH:MM `tool` what`` line for each step (a `- failed:
-…` line under a failed one), and its answer as `> ` lines.
+1. the bot you picked for the box in the pane (**Use one of my bots** in a box without one, **Bot > Use
+   another bot…** in the Chat head; **Let it go** undoes the pick), and without a pick
+2. the bot whose folder is the box's home folder (compared without regard to `/` and `\`, a separator at the
+   end and, on Windows, letter case).
+
+A pick is for a bot that looks after a box from another folder; the Chat head then says "works in …, not in
+this box's home". A pick whose bot is no longer listed counts as no pick, and is kept in case it comes back.
+
+A box without a bot offers **Give it a bot**: Boxes asks the Bots plugin to make one, named after the box,
+working in the box's home, with a job and instructions that say which box it looks after, to read the
+notebook and the protocol cards first, which tools reach the board and to ask before changing it. What the
+Bots plugin answers is shown in place, also when it says no.
+
+Everything else about a bot (its routines, memory, skills, setup, starting and stopping it) is in the Bots
+pane: **Open in Bots** goes there. Boxes only reads what Bots writes and writes what Bots takes from other
+programs, in the folder `bots` beside its own data folder:
+
+| Boxes | File | When |
+| --- | --- | --- |
+| reads | `bots.json` | every second while a pane shows a box |
+| reads | `bots/<handle>/chat.jsonl` | while that bot's Chat view shows |
+| reads | `bots/<handle>/activity.jsonl` | while that bot's Activity shows |
+| writes | `wake/boxes-<id>.json`: `{"v":1,"id","handle","text","owner":true}`, with `"ask":"<question id>"` while a question of the bot's is open | when you send a message or answer |
+| writes | `requests/boxes-<id>.json`: `{"v":1,"op":"create","by":"Boxes","name","role","job","instructions","cwd"}`, and reads then removes `answers/boxes-<id>.json` | when you press Give it a bot |
+
+A message shows as "sending…" until its file is gone, which is how Bots says it took it. A file that is
+still there after 10 seconds turns the bubble into "Not taken: the Bots plugin may be off or not installed";
+**Take it back** removes the file and puts the text back in the composer. A bot that is paused or off keeps
+the message until it is resumed; the line over the composer says so. **Stop**, **Open its pane** and **Open
+in Bots** are links the Bots plugin's window half follows (`tern-bots:stop/<pane>`, `tern-bots:pane/<pane>`,
+`tern-bots:bot/<handle>`).
 
 ### Keys
 
@@ -94,10 +121,11 @@ section for each request, the request under it, one ``- HH:MM `tool` what`` line
 | `a` / `m` | The **Add box** menu / the box's **More** menu (rename, other names, board type, serial port, copy id, open home folder, remove) |
 | `n` / `Delete` | Rename the box / remove it (its key is deleted, its home folder is kept) |
 | Status: `s` `u` `x` `e` | Read status / update firmware / cancel the update / earlier events |
-| Chat: `Enter` `Shift+Enter` `x` `g` | Send / new line / stop its turn / open its pane (the last two outside the field) |
+| Chat: `Enter` `Shift+Enter` | Send or answer / new line |
+| Chat, outside the field: `1`…`9` `x` `g` `b` `u` | Answer the open question with that choice / stop its turn / open its pane / open it in Bots / the bot's menu (without a bot: `Enter` gives it one, `u` picks one of yours) |
 | Control: `c` `s` `p` `d` `w` `Space` | Command line (`↑` `↓` bring back what was sent) / read status / ping / display text / the Wi-Fi menu / pause the wire |
 | Protocols: `o` | Open the card's report |
-| Work: `←` `→` `o` | Journal, notebook, memory / open the file |
+| Work: `←` `→` `o` `b` | Activity, notebook, journal / open the file / all of the activity in Bots |
 | Files: `o` `t` `y` `←` `→` | Open the folder / a terminal there / copy the path / the photos |
 
 The keys of the view on screen are also listed at the pane's foot, and every action is a button or a menu
@@ -114,7 +142,8 @@ still read. What the helper or the board refuses is shown in the helper's own wo
 A new box's key is shown once, in a sheet that stays until you copy it or close it on purpose.
 
 Forms, questions and menus are part of the pane itself, so they work wherever the pane shows: a second
-window, the web client, the phone. Starting and writing to an agent needs a desktop window of Tern.
+window, the web client, the phone. The links into the Bots plugin and **Terminal here** are followed by a
+desktop window of Tern.
 
 ## Commands
 
@@ -174,8 +203,8 @@ settings, not here.
 | `boxd.log` there | The helper's log, kept under 1 MiB |
 | `cursors.json` there | What each `news` cursor has already reported |
 | Each box's key, the firmware signing key | The operating system's credential store, service `tern-boxes`. Never in a file, a log or an answer |
-| Each box's history | Its home folder under the homes folder: `events/<day>.jsonl`, `journal/<day>.md`, `NOTES.md`, `MEMORY.md`, `camera/` photos, `protocols/` cards |
-| Which agent is a box's | The plugin's key-value store in Tern (`agents`): the pane, the omp conversation file and the command of the last one |
+| Each box's history | Its home folder under the homes folder: `events/<day>.jsonl`, `NOTES.md`, `camera/` photos, `protocols/` cards (and `journal/<day>.md`, `MEMORY.md` from before the box had a bot) |
+| The bot picked for a box | The plugin's key-value store in Tern (`bots`): box id to the bot's handle |
 
 ## How it works
 
@@ -194,16 +223,17 @@ to 60.
 
 What the views read comes from `/rpc` operations of the helper beside the ones the tools use: `home` (a
 home's cards, journal days, documents, photos and file tree), `card` (a protocol card as its report),
-`journal` (a day as entries), `document` (`NOTES.md`, `MEMORY.md`, `README.md`), `history` (the signal and
+`journal` (a day as entries), `document` (`NOTES.md`, `README.md`), `history` (the signal and
 the drops of the last hours, from the recorded events), `traffic` (the wire of a box: the last 400 lines the
 daemon saw, kept in memory and started from the box's recorded events), `faults` (each fault code's title and where to look), `ports`, `link` and
 `serial_reset` (the serial ports of this computer, the one linked to a box, a restart through it).
 
-Agents belong to windows, so the two halves share the chat: every second while a Chat view shows (every 2.5
-seconds otherwise) `window.luau` tells the host half which agents its window has and the conversations the
-host half asked for, and gets back what to do: start an agent, hand it a message, stop its turn, show its
-pane, open a terminal. `lib/chat.luau` has the briefing and decides which agent is a box's. Which pane and
-which omp conversation belong to a box is remembered in the plugin's key-value store.
+The helper knows nothing about bots. `lib/bot.luau` is the whole link to the Bots plugin, without any I/O:
+which bot is a box's, a directory, a conversation and a record of activity as rows, and the exact text of
+the files Boxes writes. The host half does the reading and writing with `tern.fs`. Tern cannot say when a
+file changed, so a bot's file is read again when the directory changed or after 2 seconds (the conversation)
+or 5 (the activity) while its view shows, and taken in again only when its text differs. The window half
+has one link of its own, `tern-boxes:terminal/<folder>`, behind **Terminal here**.
 
 ## Upkeep
 
@@ -226,26 +256,31 @@ lune run scripts/scenes.luau boxes
 
 The first covers `lib/` and runs both halves under a stub of Tern's runtime with a fake helper behind them:
 each view over a fixture, a box going offline, a helper that stops and comes back, a changing command held
-until its confirmation and sent once, an offline box refused without a call, an agent started with its
-briefing and a message a busy pane did not take. The second covers the helper against fake brokers and
+until its confirmation and sent once, an offline box refused without a call, a box's bot found by a pick or
+by its folder, a message written, taken and not taken, a question answered, a bot asked for and refused.
+`tests/contract/` holds the three files Boxes writes (`wake.json`, `answer.json`, `create.json`) for a
+made-up box, checked byte for byte: another plugin's test can feed them to the Bots plugin. The second covers the helper against fake brokers and
 boards, and its reading of a home.
 
 The third loads the plugin in a headless Tern and plays the scenarios in `tests/*.txt`: the six views of an
-online box in a narrow and in a wide pane, a box with faults, an offline box, no boxes, a helper that does
-not start. Each scenario leaves a shot of every view it visits under `%TEMP%/tern-plugins-scenes/boxes/shots`.
+online box in a narrow and in a wide pane, a box with faults whose bot asks something, an offline box
+without a bot, a message nobody takes, a machine without the Bots plugin, no boxes, a helper that does not
+start. Each scenario leaves a shot of every view it visits under `%TEMP%/tern-plugins-scenes/boxes/shots`.
 Nothing in them is real:
 
 - `tests/smoke.json` sets `BOXES_HELPER=tests/fake_boxd.ts`: the pane runs that program in the helper's
   place. It is a fake `boxd` on port 17431 with three made-up boxes (one updating, one with faults, one
   offline), no MQTT and no credential store; their homes are real folders in the temporary directory, read by
-  the helper's own code. `bun boxes/tests/fake_boxd.ts scene fleet|empty|down` picks what it shows, `stop`
-  ends it (the scenes run does).
-- `BOXES_AGENTS=tests/agents.json` has the window half report the made-up agents and conversations of that
-  file instead of the window's own. With it nothing is ever started, asked or stopped: a scenario cannot
-  reach a real agent.
+  the helper's own code. `bun boxes/tests/fake_boxd.ts scene fleet|nobots|empty|down` picks what it shows,
+  `stop` ends it (the scenes run does).
+- The fake also makes up the Bots plugin's data folder, `bots` beside its homes: a bot with a conversation
+  and a record for one box, a bot with an open question for another, none for the third (and no folder at
+  all in the scene `nobots`). Its state names that folder (`fixtureBots`), and the pane reads and writes
+  there instead of the real `bots` folder. No Bots plugin runs in a scenario: what the pane writes is taken
+  by nobody and reaches no agent.
 
-`BOXES_HELPER` and `BOXES_AGENTS` are for tests only; a path in them is relative to the plugin's folder
-unless it is absolute. The README's screenshot is the `status` shot of `tests/views.txt`.
+`BOXES_HELPER` is for tests only; a path in it is relative to the plugin's folder unless it is absolute. The
+README's screenshot is the `status` shot of `tests/views.txt`.
 
 ## Limits
 
@@ -255,8 +290,10 @@ unless it is absolute. The README's screenshot is the `status` shot of `tests/vi
 - The pane does not open a box's own access point; agents have `device_wifi` for that.
 - The firmware has no restart command: the pane restarts a box through its linked USB serial port only.
 - The arm, key labelling, flashing over USB and network cameras have no place in the pane: they are tools for
-  agents only (ask the box's agent in Chat).
-- The chat shows the last 40 messages of the agent's conversation and reaches agents in desktop windows on
-  this computer; the agent's pane has the whole conversation. The wire is the daemon's memory: after a restart
-  of the daemon it holds the box's recorded events, not the requests and replies from before.
+  agents only (ask the box's bot in Chat).
+- The chat is the conversation the Bots plugin keeps (its newest 400 entries), not the agent's transcript:
+  the tool calls of a turn are in the bot's pane. A message is taken only while Tern runs with the Bots
+  plugin on.
+- The wire is the daemon's memory: after a restart of the daemon it holds the box's recorded events, not the
+  requests and replies from before.
 - Carly's tools exist in desktop windows only.

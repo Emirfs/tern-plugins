@@ -2,7 +2,7 @@
 -- What a pane keeps and what the host half knows about a box beyond the helper's state: the shapes the
 -- helper answers in, and the pane's own state. Types and the few rules about them; no `tern` here.
 
-local Chat = require("./chat")
+local Bot = require("./bot")
 local Line = require("./line")
 local View = require("./view")
 
@@ -21,10 +21,10 @@ Model.VIEW_TITLES = {
 	work = "Work",
 	files = "Files",
 } :: { [string]: string }
--- The documents of the Work view beside the journal: what the tab says and the file it shows.
-Model.WORK = { "journal", "notes", "memory" }
-Model.WORK_TITLES = { journal = "Journal", notes = "Notebook", memory = "Memory" } :: { [string]: string }
-Model.WORK_FILES = { notes = "NOTES.md", memory = "MEMORY.md" } :: { [string]: string }
+-- The parts of the Work view: what the bot did, the notebook, and the journal from before the box had a bot.
+Model.WORK = { "activity", "notes", "journal" }
+Model.WORK_TITLES = { activity = "Activity", notes = "Notebook", journal = "Journal" } :: { [string]: string }
+Model.WORK_FILES = { notes = "NOTES.md" } :: { [string]: string }
 
 export type Card = View.Card
 export type CardReport = Card & { markdown: string, file: string?, sheet: string?, json: string? }
@@ -88,19 +88,43 @@ function Model.box_data(): BoxData
 	}
 end
 
--- A box's agent as the windows last saw it.
-export type Talk = {
-	agent: Chat.Agent?,
-	-- Its conversation as far as a window could read it (omp's can be read), and whether a window has
-	-- answered for it yet.
-	messages: { Chat.Message },
-	read: boolean?,
-	-- When a window last reported it, in ms.
+-- A message written for a bot that the Bots plugin has not taken yet.
+export type Sent = {
+	id: string,
+	box: string,
+	handle: string,
+	text: string,
+	-- The question it answers.
+	ask: string?,
+	-- When it was written, in ms, and the wake file it is.
 	at: number,
-	-- What became of the last message sent, until the next one.
-	note: { tone: string, text: string }?,
-	-- A message on its way to a window.
-	sending: boolean,
+	file: string,
+	-- Still there after a while: nobody took it.
+	lost: boolean?,
+}
+
+-- A bot being made for a box: the request that waits for its answer, or why none was made.
+export type Making = { at: number, request: string?, answer: string?, error: string? }
+
+-- What the views show of a box's bot.
+export type BotView = {
+	-- Whether the Bots plugin's directory is there at all.
+	there: boolean,
+	bot: Bot.Entry?,
+	-- Picked for the box by hand, instead of found by its folder; and working in another folder than the
+	-- box's home.
+	picked: boolean,
+	elsewhere: boolean,
+	-- How many bots the directory lists.
+	listed: number,
+	-- Its conversation, and whether its file was read yet.
+	rows: { Bot.Row },
+	read: boolean,
+	-- What it did, newest first, and whether that file was read yet.
+	acts: { Bot.Act },
+	acts_read: boolean,
+	sent: { Sent },
+	making: Making?,
 }
 
 export type Notice = { level: "error" | "info", text: string }
@@ -232,6 +256,17 @@ function Model.file(files: { HomeFile }, path: string): HomeFile?
 		end
 	end
 	return nil
+end
+
+--- The parts the Work view shows for a home: the journal only while the home has days of it.
+function Model.work_shown(home: Home?): { string }
+	local shown: { string } = {}
+	for _, id in Model.WORK do
+		if id ~= "journal" or (home ~= nil and #home.journal > 0) then
+			table.insert(shown, id)
+		end
+	end
+	return shown
 end
 
 return Model

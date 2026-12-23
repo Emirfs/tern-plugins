@@ -1,8 +1,9 @@
 # The six views of a box that is online, in a pane half a screen wide: the boxes fold into a select.
 #   lune run scripts/scenes.luau boxes
-# Nothing here is real. smoke.json has the pane run tests/fake_boxd.ts in the helper's place (three made-up
-# boxes on a port of its own, their homes in the temporary folder) and show the agents of tests/agents.json,
-# which can never be started or written to. No step sends a chat message.
+# Nothing here is real. smoke.json has the pane run tests/fake_boxd.ts in the helper's place: three made-up
+# boxes on a port of its own, their homes in the temporary folder, and beside them a made-up data folder of
+# the Bots plugin that the pane reads and writes instead of the real one. No Bots plugin runs, so the one
+# message written here is taken by nobody and reaches no agent.
 size 1200 760
 ready
 run "bun boxes/tests/fake_boxd.ts scene fleet"
@@ -17,12 +18,19 @@ plugins expect "Recent events"
 wait 1500
 shot status
 
-# Chat: the conversation of the box's agent. Tab leaves the composer for the next view.
+# Chat: the conversation with the box's bot, as the Bots plugin keeps it.
 key Tab
 plugins expect "Why did it drop off Wi-Fi this morning?"
-plugins expect "Open its pane"
+plugins expect "Open in Bots"
 wait 1500
 shot chat
+
+# A message is a file for the Bots plugin. Nothing takes it here: after ten seconds the bubble says so.
+type "Is the flap open now"
+key Enter
+wait 11000
+plugins expect "Not taken"
+shot chat-not-taken
 
 # Control: the wire and the command line. A command that changes the board asks first; Esc cancels it.
 key Tab
@@ -52,14 +60,18 @@ plugins expect "Open report"
 wait 1500
 shot protocols
 
-# Work: the journal of what its agent did, then its notebook.
+# Work: what its bot did, then the notebook, then the journal from before the box had a bot.
 key Tab
-plugins expect "Why did it drop off Wi-Fi this morning?"
-wait 1000
+plugins expect "All of it in Bots"
+wait 1500
 shot work
 key Right
 plugins expect "The box on the desk"
 shot work-notebook
+key Right
+plugins expect "The record from before this box had a bot"
+wait 1000
+shot work-journal
 
 # Files: the home folder as a tree, and the newest photos of its camera folder.
 key Tab

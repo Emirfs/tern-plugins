@@ -1,0 +1,12 @@
+# The same without a Bots plugin, across a whole screen.
+size 2400 760
+ready
+run "bun boxes/tests/fake_boxd.ts scene nobots"
+plugins load boxes
+plugins run plugin.boxes.open
+zoom
+plugins expect "2 of 3 online"
+key Tab
+plugins expect "Chat is the box's bot"
+wait 800
+shot chat-no-plugin

@@ -2,6 +2,7 @@
 -- What every view of the pane builds with: the context a view is drawn from, and small node helpers.
 
 local Model = require("../lib/model")
+local View = require("../lib/view")
 
 local ui = tern.ui
 
@@ -20,9 +21,8 @@ export type Ctx = {
 	shown: { Model.Device },
 	device: Model.Device?,
 	data: Model.BoxData?,
-	talk: Model.Talk?,
-	-- Whether a Tern window is there to reach agents through.
-	windows: boolean,
+	-- The selected box's bot, as the Bots plugin's files have it.
+	crew: Model.BotView?,
 	faults: { [string]: Model.FaultInfo },
 	-- Seconds since 1970.
 	now: number,
@@ -40,6 +40,11 @@ function Kit.with(node: Node, props: { [string]: any }): Node
 	end
 	node.p = p
 	return node
+end
+
+--- A moment given in seconds since 1970 on the local clock: the hour today, the date too on another day.
+function Kit.time(at: number, now: number): string
+	return View.clock(os.date("!%Y-%m-%dT%H:%M:%SZ", at), now)
 end
 
 function Kit.muted(text: string, key: string?): Node

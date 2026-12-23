@@ -99,13 +99,15 @@ test("documents come as text, empty when the home has none, and only the three a
     text: "",
     truncated: false,
   });
-  writeFileSync(join(home, "MEMORY.md"), "\uFEFF# Now\n\nDecoding the bus.\n");
-  const memory = reader.document(LAB.id, "MEMORY.md");
-  expect(memory.text).toBe("# Now\n\nDecoding the bus.\n");
-  expect(memory.truncated).toBe(false);
-  expect(typeof memory.changedAt).toBe("string");
+  writeFileSync(join(home, "NOTES.md"), "\uFEFF# Lab\n\nPin 5 enables the bus.\n");
+  const notes = reader.document(LAB.id, "NOTES.md");
+  expect(notes.text).toBe("# Lab\n\nPin 5 enables the bus.\n");
+  expect(notes.truncated).toBe(false);
+  expect(typeof notes.changedAt).toBe("string");
   expect(reader.document(LAB.id, "README.md").text).toStartWith("# Lab\n");
-  expect(() => reader.document(LAB.id, ".box/device.json")).toThrow('"name" is one of NOTES.md, MEMORY.md, README.md.');
+  expect(() => reader.document(LAB.id, ".box/device.json")).toThrow('"name" is one of NOTES.md, README.md.');
+  // An agent's own MEMORY.md is a file of the home like any other, not a document the pane shows.
+  expect(() => reader.document(LAB.id, "MEMORY.md")).toThrow('"name" is one of NOTES.md, README.md.');
 
   // A document that outgrew the cap is cut at a line and says so.
   writeFileSync(join(home, "NOTES.md"), `${"a line of notes\n".repeat(20_000)}`);

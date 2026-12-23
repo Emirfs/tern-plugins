@@ -9,11 +9,13 @@
 -- text itself: `input` and `editor` nodes the block edits from its `key` handler. Anything that changes a
 -- board is shown first, exactly as it will be sent, and sent once after enter.
 --
--- A box's agent lives in a Tern pane, and agents are reached through a window: the window half reports the
--- agents it sees and their conversations (`op = "agents"`), and takes from the same answer what this half
--- wants done there (start an agent, hand it a message, stop its turn, show its pane).
+-- A box's agent is its bot: the bot of the Bots plugin the person picked for it, else the one whose folder is
+-- the box's home folder. This half
+-- reads what Bots writes about it (its directory, the bot's conversation and activity) from the folder
+-- `bots` beside this plugin's data, and writes to the bot through the files Bots takes from other programs
+-- (`lib/bot`). Nothing here starts, asks, stops or reads an agent.
 
-local Chat = require("./lib/chat")
+local Bot = require("./lib/bot")
 local ChatView = require("./ui/chat")
 local Client = require("./lib/client")
 local Control = require("./ui/control")
@@ -43,10 +45,13 @@ local FRESH = { home = 15000, card = 30000, journal = 15000, doc = 15000, signal
 local PHOTOS_SHOWN = 6
 local PHOTO_BYTES = 4 * 1024 * 1024
 local PHOTO_MIME: { [string]: string } = { jpg = "image/jpeg", jpeg = "image/jpeg", png = "image/png", webp = "image/webp", gif = "image/gif" }
--- A window that reported its agents this recently is there to reach agents through.
-local WINDOW_FRESH_MS = 8000
--- How long a window has to say what it did with a job before the job counts as lost.
-local JOB_LEASE_MS = 20000
+-- How old what was read of the Bots plugin's files may get while its view shows, in ms. Tern cannot say when
+-- a file changed: a file is read again when the directory changed or this long passed, and taken in again
+-- only when its text differs.
+local BOTS = { directory = 1000, chat = 2000, activity = 5000 }
+local DIRECTORY_BYTES = 1024 * 1024
+local BOT_FILE_BYTES = 4 * 1024 * 1024
+local WINDOWS = tern.runtime.os == "windows"
 local COMMANDS_KEPT = 50
 
 local state: State? = nil
@@ -57,33 +62,25 @@ local boxes: { [string]: Model.BoxData } = {}
 local faults: { [string]: Model.FaultInfo } = {}
 local faults_asked = false
 
--- Agents: what each window last listed, each box's agent, and what waits for a window to do.
-type Job = {
-	id: string,
-	kind: string,
-	box: string?,
-	-- The pane (of this block) that asked, to tell it how it went.
-	from: number,
-	pane: number?,
-	text: string?,
-	name: string?,
-	cwd: string?,
-	prompt: string?,
-	command: string?,
-	at: number,
-	taken_at: number?,
+-- The bots: what the Bots plugin's directory lists, what was read of a bot's two files, the messages written
+-- for a bot that Bots has not taken yet, and the bots being made.
+local crew: { there: boolean, bots: { Bot.Entry }?, text: string?, at: number?, rev: number } = { there = false, rev = 0 }
+type BotFiles = {
+	rows: { Bot.Row },
+	acts: { Bot.Act },
+	chat_text: string?,
+	chat_at: number?,
+	chat_rev: number?,
+	act_text: string?,
+	act_at: number?,
+	act_rev: number?,
 }
-local windows: { [string]: { at: number, agents: { Chat.Agent } } } = {}
-local talks: { [string]: Model.Talk } = {}
-local jobs: { Job } = {}
-local job_seq = 0
-local memory: { [string]: Chat.Memory } = {}
-do
-	local ok, kept = pcall(tern.kv.get, "agents")
-	if ok and type(kept) == "table" then
-		memory = kept
-	end
-end
+local read_of: { [string]: BotFiles } = {}
+local sent: { Model.Sent } = {}
+local making: { [string]: Model.Making } = {}
+local write_seq = 0
+-- The bot the person picked for a box, by box id: kept in the plugin's store, read when first needed.
+local picks: { [string]: string }? = nil
 
 local function trim(text: string): string
 	return string.match(text, "^%s*(.-)%s*$") or ""
@@ -308,7 +305,13 @@ local function need(pane: Pane)
 			load(slot, FRESH.card, "card", { box = id, id = card.id }, table_or_nil)
 		end
 	elseif view == "work" and home then
-		if pane.work == "journal" then
+		-- The journal shows only while the home has days of it.
+		if not table.find(Model.work_shown(home), pane.work) then
+			pane.work = Model.WORK[1]
+		end
+		if pane.work == "activity" then
+			-- Read from the Bots plugin's files, not from the helper.
+		elseif pane.work == "journal" then
 			local day = Home.day(pane, id, home)
 			if day then
 				local slot = data.journal[day]
@@ -337,19 +340,6 @@ local function tick()
 	if next(panes) == nil then
 		ticking = false
 		return
-	end
-	local now = tern.now()
-	-- A job no window answered for is lost: its pane hears so.
-	for i = #jobs, 1, -1 do
-		local job = jobs[i]
-		if now - (job.taken_at or job.at) > JOB_LEASE_MS then
-			table.remove(jobs, i)
-			local talk = job.box and talks[job.box]
-			if talk and (job.kind == "ask" or job.kind == "start") then
-				talk.sending = false
-				talk.note = { tone = "error", text = "Not sent: no Tern window took the message. Is the plugin's window half loaded?" }
-			end
-		end
 	end
 	render_all()
 	tern.timer(TICK_MS, function()
@@ -461,212 +451,282 @@ local function open_file(pane: Pane, path: string?)
 	end
 end
 
--- Hands something to a Tern window to do: agents are reached only from there.
-local function queue(pane: Pane, job: { kind: string, box: string?, pane: number?, text: string?, name: string?, cwd: string?, prompt: string?, command: string? }): boolean
-	local fresh = false
-	for _, window in windows do
-		fresh = fresh or tern.now() - window.at < WINDOW_FRESH_MS
-	end
-	if not fresh then
-		return false
-	end
-	job_seq += 1
-	table.insert(jobs, {
-		id = `{os.time()}-{job_seq}`,
-		kind = job.kind,
-		box = job.box,
-		from = pane.cx.pane,
-		pane = job.pane,
-		text = job.text,
-		name = job.name,
-		cwd = job.cwd,
-		prompt = job.prompt,
-		command = job.command,
-		at = tern.now(),
-	})
-	return true
+---------------------------------------------------------------------------
+-- A box's bot
+
+-- The files of the Bots plugin's data folder. A fake helper names a made-up one in its state (`fixtureBots`),
+-- so that a test never reads or writes the real one.
+local function bot_files()
+	local fixture = state and (state :: any).fixtureBots
+	return Bot.files(if type(fixture) == "string" and fixture ~= "" then fixture else Bot.data(tern.plugin.data))
 end
 
-local NO_WINDOW = "No Tern window answers: agents and terminals are reached through a window, and the plugin's window half is not running."
+local function read_text(path: string, max: number): string?
+	local ok, text = pcall(tern.fs.read, path, max)
+	return if ok and type(text) == "string" then text else nil
+end
 
----------------------------------------------------------------------------
--- A box's agent
+local function there(path: string): boolean
+	local ok, exists = pcall(tern.fs.exists, path)
+	return ok and exists == true
+end
 
-local function talk_of(id: string): Model.Talk
-	local talk = talks[id]
-	if not talk then
-		talk = { messages = {}, at = 0, sending = false }
-		talks[id] = talk
+local function first_line(value: any): string
+	return string.match(tostring(value), "^[^\r\n]*") or ""
+end
+
+-- Reads the directory again when it is due. A text that is no directory (caught half written) keeps the
+-- last one that was.
+local function read_directory()
+	local now = tern.now()
+	if crew.at and now - crew.at < BOTS.directory then
+		return
 	end
-	return talk
+	crew.at = now
+	local file = bot_files().directory
+	local text = read_text(file, DIRECTORY_BYTES)
+	if not text then
+		if not there(file) then
+			crew.there, crew.bots, crew.text = false, nil, nil
+		end
+		return
+	end
+	crew.there = true
+	if text ~= crew.text then
+		local bots = Bot.directory(text, tern.json.decode)
+		if bots then
+			crew.bots, crew.text = bots, text
+			crew.rev += 1
+		end
+	end
+end
+
+local function picked(): { [string]: string }
+	if picks then
+		return picks
+	end
+	local kept: { [string]: string } = {}
+	local ok, stored = pcall(tern.kv.get, "bots")
+	if ok and type(stored) == "table" then
+		for id, handle in stored do
+			if type(id) == "string" and type(handle) == "string" then
+				kept[id] = handle
+			end
+		end
+	end
+	picks = kept
+	return kept
+end
+
+-- The box's bot: the one picked for it while the directory lists that bot, else the one whose folder is
+-- the box's home. A pick is never forgotten because the directory was missing for a moment.
+local function bot_of(device: Device?): Bot.Entry?
+	if not device then
+		return nil
+	end
+	return (Bot.of(crew.bots, picked()[device.id], device.home, WINDOWS))
+end
+
+local function pick_bot(device: Device, handle: string?)
+	local kept = picked()
+	kept[device.id] = handle :: string
+	pcall(tern.kv.set, "bots", kept)
+end
+
+local function files_of(handle: string): BotFiles
+	local slot = read_of[handle]
+	if not slot then
+		slot = { rows = {}, acts = {} }
+		read_of[handle] = slot
+	end
+	return slot
+end
+
+-- What became of what this half wrote: a wake file that is gone was taken, one that is still there after a
+-- while was not; a request's answer says whether the bot was made.
+local function follow_written()
+	local now = tern.now()
+	for i = #sent, 1, -1 do
+		local message = sent[i]
+		if not there(message.file) then
+			table.remove(sent, i)
+			-- Its entry is in the conversation now.
+			files_of(message.handle).chat_at = nil
+			crew.at = nil
+		elseif now - message.at >= Bot.NOT_TAKEN_MS then
+			message.lost = true
+		end
+	end
+	for id, made in making do
+		if made.answer then
+			local text = read_text(made.answer, DIRECTORY_BYTES)
+			local answer = text and Bot.answer(text, tern.json.decode)
+			if answer then
+				pcall(tern.fs.remove, made.answer)
+				crew.at = nil
+				if answer.ok then
+					making[id] = nil
+				else
+					making[id] = { at = made.at, error = answer.error or "The Bots plugin made no bot and did not say why." }
+				end
+			elseif now - made.at >= Bot.ANSWER_MS then
+				if made.request then
+					pcall(tern.fs.remove, made.request)
+				end
+				making[id] = {
+					at = made.at,
+					error = "The Bots plugin did not answer within 20 seconds, so no bot was made. It answers while Tern runs with the Bots plugin on.",
+				}
+			end
+		end
+	end
+end
+
+-- Reads what the pane's view shows of the selected box's bot: its conversation for Chat, what it did for
+-- Work's Activity.
+local function read_bot(pane: Pane, device: Device)
+	read_directory()
+	follow_written()
+	read_directory()
+	local bot = bot_of(device)
+	if not bot then
+		return
+	end
+	local slot = files_of(bot.handle)
+	local files = bot_files()
+	local now = tern.now()
+	if pane.view == "chat" and (slot.chat_rev ~= crew.rev or not slot.chat_at or now - slot.chat_at >= BOTS.chat) then
+		slot.chat_at, slot.chat_rev = now, crew.rev
+		local text = read_text(files.chat(bot.handle), BOT_FILE_BYTES) or ""
+		if text ~= slot.chat_text then
+			slot.chat_text, slot.rows = text, Bot.chat(text, tern.json.decode)
+		end
+	elseif pane.view == "work" and pane.work == "activity" and (slot.act_rev ~= crew.rev or not slot.act_at or now - slot.act_at >= BOTS.activity) then
+		slot.act_at, slot.act_rev = now, crew.rev
+		local text = read_text(files.activity(bot.handle), BOT_FILE_BYTES) or ""
+		if text ~= slot.act_text then
+			slot.act_text, slot.acts = text, Bot.activity(text, tern.json.decode)
+		end
+	end
+end
+
+local function fresh_id(): string
+	write_seq += 1
+	return Bot.id(os.time(), (write_seq * 4099 + math.random(0, 4098)) % 0x10000)
+end
+
+-- Says `text` to the box's bot as the owner (with `ask`, as the answer to that question): a wake file the
+-- Bots plugin takes. Tern cannot rename a file, so it is written in one write under its final name.
+local function write_bot(pane: Pane, device: Device, text: string, ask: string?): boolean
+	local bot = bot_of(device)
+	if not bot then
+		return false
+	end
+	local files = bot_files()
+	local id = fresh_id()
+	local file = files.wake(id)
+	local ok, err = pcall(function()
+		tern.fs.mkdir(files.wake_dir)
+		tern.fs.write(file, Bot.wake_text(id, bot.handle, text, ask))
+	end)
+	if not ok then
+		say(pane, "error", "The message could not be written for the Bots plugin: " .. first_line(err))
+		return false
+	end
+	table.insert(sent, { id = id, box = device.id, handle = bot.handle, text = text, ask = ask, at = tern.now(), file = file })
+	return true
 end
 
 local function send_chat(pane: Pane, device: Device)
 	local draft = Model.draft(pane, device.id)
 	local text = trim(draft.text)
-	local talk = talk_of(device.id)
-	if text == "" or talk.sending then
+	local bot = bot_of(device)
+	if text == "" or not bot then
 		return
 	end
+	-- What is written while a question is open answers it.
+	if write_bot(pane, device, text, bot.ask and bot.ask.id) then
+		Line.set(draft, "")
+	end
+end
+
+-- Answers the bot's open question with its choice number `n`, once.
+local function answer_choice(pane: Pane, device: Device, n: number)
+	local bot = bot_of(device)
+	local ask = bot and bot.ask
+	local choice = ask and ask.choices[n]
+	if not ask or not choice then
+		return
+	end
+	for _, message in sent do
+		if message.ask == ask.id then
+			return
+		end
+	end
+	write_bot(pane, device, choice, ask.id)
+end
+
+-- Takes back a message the Bots plugin did not take: its file goes, its text is the draft again.
+local function unsend(pane: Pane, id: string)
+	for i, message in sent do
+		if message.id == id then
+			pcall(tern.fs.remove, message.file)
+			table.remove(sent, i)
+			local draft = Model.draft(pane, message.box)
+			if draft.text == "" and not message.ask then
+				Line.set(draft, message.text)
+			end
+			return
+		end
+	end
+end
+
+-- Asks the Bots plugin to make the box's bot: named after the box, working in its home.
+local function give_bot(pane: Pane, device: Device)
 	local home = device.home
+	local waiting = making[device.id]
 	if not home then
-		talk.note = { tone = "error", text = `{device.label} has no home folder yet, so its agent has nowhere to work.` }
+		return say(pane, "error", `{device.label} has no home folder yet, so a bot has nowhere to work.`)
+	elseif not crew.there or bot_of(device) or (waiting and waiting.answer) then
 		return
 	end
-	local agent = talk.agent
-	local queued: boolean
-	if agent and agent.state ~= "exited" then
-		queued = queue(pane, { kind = "ask", box = device.id, pane = agent.pane, text = text })
+	local files = bot_files()
+	local id = fresh_id()
+	local request = files.request(id)
+	local ok, err = pcall(function()
+		tern.fs.mkdir(files.requests_dir)
+		tern.fs.write(request, Bot.create_text(device, home, device.port))
+	end)
+	if ok then
+		making[device.id] = { at = tern.now(), request = request, answer = files.answer(id) }
 	else
-		local kept = memory[device.id]
-		local session = kept and kept.session
-		local there = session ~= nil and tern.fs.exists(session)
-		local start = Chat.start(kept, Chat.briefing(device, home, device.port), text, there)
-		queued = queue(pane, { kind = "start", box = device.id, name = device.label, cwd = home, prompt = start.prompt, command = start.command })
-	end
-	if queued then
-		talk.sending, talk.note = true, nil
-	else
-		talk.note = { tone = "error", text = NO_WINDOW }
+		making[device.id] = { at = tern.now(), error = "The request could not be written for the Bots plugin: " .. first_line(err) }
 	end
 end
 
--- What a window did with a job.
-local function job_done(job: Job, result: { [string]: any })
-	local pane = panes[job.from]
-	local device = device_of(job.box)
-	local label = if device then device.label else "The box"
-	local failed = if type(result.error) == "string" then result.error else nil
-	if job.kind == "ask" or job.kind == "start" then
-		local talk = talk_of(job.box or "")
-		talk.sending = false
-		local outcome = if failed then "failed" elseif job.kind == "start" then "started" else tostring(result.status)
-		local text, tone = Chat.outcome_words(outcome, label, failed)
-		talk.note = { tone = tone, text = text }
-		if outcome == "started" or outcome == "accepted" or outcome == "queued" then
-			if pane and job.box then
-				Line.set(Model.draft(pane, job.box), "")
-			end
-			if job.kind == "start" and type(result.pane) == "number" and job.box then
-				local kept: Chat.Memory = memory[job.box] or {}
-				kept.pane = result.pane
-				memory[job.box] = kept
-				pcall(tern.kv.set, "agents", memory)
-			end
-		end
-	elseif failed and pane then
-		say(pane, "error", failed)
-	end
-end
-
--- Takes in what window `key` sees of the agents and answers with what it should watch and do.
-local function agents_seen(key: string, data: Args): Args
-	local now = tern.now()
-	local listed: { Chat.Agent } = {}
-	for _, raw in if type(data.agents) == "table" then data.agents else {} do
-		if type(raw) == "table" and type(raw.pane) == "number" and type(raw.state) == "string" then
-			table.insert(listed, {
-				pane = raw.pane,
-				state = raw.state,
-				cwd = if type(raw.cwd) == "string" then raw.cwd else "",
-				command = if type(raw.command) == "string" then raw.command else nil,
-				model = if type(raw.model) == "string" then raw.model else nil,
-				last = if type(raw.last) == "string" then raw.last else nil,
-				session = if type(raw.session) == "string" and raw.session ~= "" then raw.session else nil,
-				error = if type(raw.error) == "string" then raw.error else nil,
-			})
+-- What the views show of the box's bot.
+local function bot_view(device: Device): Model.BotView
+	local bot = bot_of(device)
+	local slot = bot and read_of[bot.handle]
+	local waiting: { Model.Sent } = {}
+	for _, message in sent do
+		if message.box == device.id then
+			table.insert(waiting, message)
 		end
 	end
-	windows[key] = { at = now, agents = listed }
-	for other, window in windows do
-		if now - window.at > 4 * WINDOW_FRESH_MS then
-			windows[other] = nil
-		end
-	end
-	for _, result in if type(data.results) == "table" then data.results else {} do
-		for i, job in jobs do
-			if type(result) == "table" and job.id == result.id then
-				table.remove(jobs, i)
-				job_done(job, result)
-				break
-			end
-		end
-	end
-	local all: { Chat.Agent } = {}
-	for _, window in windows do
-		table.move(window.agents, 1, #window.agents, #all + 1, all)
-	end
-	local changed = false
-	local devices: { Device } = if state then state.devices else {}
-	for _, device in devices do
-		local talk = talk_of(device.id)
-		local agent = Chat.match(all, device.home, memory[device.id])
-		talk.agent, talk.at = agent, now
-		if agent then
-			local kept: Chat.Memory = memory[device.id] or {}
-			local session = agent.session or kept.session
-			local command = agent.command or kept.command
-			if kept.pane ~= agent.pane or kept.session ~= session or kept.command ~= command then
-				memory[device.id] = { pane = agent.pane, session = session, command = command }
-				changed = true
-			end
-			local said = type(data.transcripts) == "table" and data.transcripts[tostring(agent.pane)]
-			if type(said) == "table" then
-				local messages: { Chat.Message } = {}
-				for _, m in said do
-					if type(m) == "table" and type(m.role) == "string" and type(m.text) == "string" then
-						table.insert(messages, { role = m.role, text = m.text, tools = if type(m.tools) == "table" then m.tools else {} })
-					end
-				end
-				talk.messages = messages
-				talk.read = true
-			elseif said == false then
-				-- The window could not read it.
-				talk.read = true
-			end
-		else
-			talk.messages = {}
-			talk.read = nil
-		end
-	end
-	if changed then
-		pcall(tern.kv.set, "agents", memory)
-	end
-	-- The conversations to read next time: of the boxes whose Chat view shows.
-	local watch: { number } = {}
-	local chatting = false
-	for _, pane in panes do
-		if pane.view == "chat" and pane.selected then
-			chatting = true
-			local agent = talk_of(pane.selected).agent
-			if agent and not table.find(watch, agent.pane) then
-				table.insert(watch, agent.pane)
-			end
-		end
-	end
-	-- A job goes to the window that lists its pane, or to whichever asks first when it names none.
-	local mine: { Job } = {}
-	for _, job in jobs do
-		if not job.taken_at then
-			local theirs = job.pane == nil
-			for _, agent in listed do
-				theirs = theirs or agent.pane == job.pane
-			end
-			if theirs then
-				job.taken_at = now
-				table.insert(mine, job)
-			end
-		end
-	end
-	render_all()
+	local _, by_hand = Bot.of(crew.bots, picked()[device.id], device.home, WINDOWS)
 	return {
-		ok = true,
-		watch = tern.json.array(watch),
-		jobs = tern.json.array(mine),
-		chatting = chatting,
-		session = Chat.SESSION,
-		last = Chat.MESSAGES,
-		homes = if state then state.homesDir else nil,
+		there = crew.there,
+		bot = bot,
+		picked = by_hand,
+		elsewhere = bot ~= nil and not Bot.same_folder(bot.folder, device.home, WINDOWS),
+		listed = if crew.bots then #crew.bots else 0,
+		rows = if slot then slot.rows else {},
+		read = slot ~= nil and slot.chat_text ~= nil,
+		acts = if slot then slot.acts else {},
+		acts_read = slot ~= nil and slot.act_text ~= nil,
+		sent = waiting,
+		making = making[device.id],
 	}
 end
 
@@ -1078,9 +1138,8 @@ local begin: { [string]: (pane: Pane, device: Device) -> () } = {
 		if not device.home then
 			return say(pane, "error", `{device.label} has no home folder yet.`)
 		end
-		if not queue(pane, { kind = "terminal", cwd = device.home }) then
-			say(pane, "error", NO_WINDOW)
-		end
+		-- A terminal is a window's to open: the window half claims this link.
+		pane.cx:open("tern-boxes:terminal/" .. Bot.escape(device.home))
 	end,
 	remove = function(pane, device)
 		confirm(pane, device, {
@@ -1098,26 +1157,98 @@ local begin: { [string]: (pane: Pane, device: Device) -> () } = {
 			end,
 		})
 	end,
-	["agent-open"] = function(pane, device)
-		local agent = talk_of(device.id).agent
-		if not agent then
-			say(pane, "info", `{device.label} has no agent yet: write to it in Chat to start one.`)
-		elseif not queue(pane, { kind = "focus", pane = agent.pane }) then
-			say(pane, "error", NO_WINDOW)
+	["bot-pane"] = function(pane, device)
+		local bot = bot_of(device)
+		if bot and bot.pane then
+			pane.cx:open(Bot.link_pane(bot.pane))
 		end
 	end,
-	["agent-stop"] = function(pane, device)
-		local agent = talk_of(device.id).agent
-		if agent and agent.state == "working" and not queue(pane, { kind = "interrupt", pane = agent.pane }) then
-			say(pane, "error", NO_WINDOW)
+	["bot-stop"] = function(pane, device)
+		local bot = bot_of(device)
+		if bot and bot.pane and bot.state == "working" then
+			pane.cx:open(Bot.link_stop(bot.pane))
 		end
+	end,
+	["bot-open"] = function(pane, device)
+		local bot = bot_of(device)
+		if bot then
+			pane.cx:open(Bot.link(bot.handle))
+		end
+	end,
+	["bot-activity"] = function(pane, device)
+		local bot = bot_of(device)
+		if bot then
+			pane.cx:open(Bot.link(bot.handle, "activity"))
+		end
+	end,
+	["bot-give"] = give_bot,
+	["bot-use"] = function(pane, device)
+		local listed: { Bot.Entry } = crew.bots or {}
+		if #listed == 0 then
+			return say(pane, "info", "The Bots plugin has no bots yet.")
+		end
+		local current = bot_of(device)
+		local items: { Model.Choice } = {}
+		local at = 1
+		for i, bot in listed do
+			local facts = { "@" .. bot.handle }
+			-- A bot that already is another box's is marked, not hidden.
+			local others: { Device } = if state then state.devices else {}
+			for _, other in others do
+				local theirs = bot_of(other)
+				if other.id ~= device.id and theirs and theirs.handle == bot.handle then
+					table.insert(facts, "looks after " .. other.label)
+				end
+			end
+			if bot.problem then
+				table.insert(facts, "needs fixing")
+			end
+			if bot.folder then
+				table.insert(facts, Bot.brief(bot.folder))
+			end
+			if current and current.handle == bot.handle then
+				at = i
+			end
+			table.insert(items, { id = bot.handle, label = bot.name, detail = table.concat(facts, " · "), value = bot.handle })
+		end
+		close_layers(pane)
+		pane.pick = {
+			id = "bot",
+			box = device.id,
+			title = `The bot that looks after {device.label}`,
+			note = "A bot you pick here is this box's bot wherever its folder is.",
+			items = items,
+			at = at,
+			choose = function(choice)
+				pick_bot(device, choice.id)
+				-- Its conversation is what the pick was for: the composer takes the keys, as when the view opens.
+				if pane.view == "chat" then
+					pane.focus = "draft"
+				end
+				pane.cx:toast("success", `{choice.label} looks after {device.label}`)
+			end,
+		}
+	end,
+	["bot-release"] = function(pane, device)
+		pick_bot(device, nil)
+		pane.cx:toast("success", `{device.label}: back to the bot that works in its home`)
+	end,
+	["copy-install"] = function(pane)
+		pane.cx:copy(Bot.INSTALL)
+		pane.cx:toast("success", "Install line copied")
+	end,
+	["to-chat"] = function(pane, device)
+		read_directory()
+		pane.view = "chat"
+		pane.focus = if bot_of(device) then "draft" else nil
 	end,
 	["ask-protocol"] = function(pane, device)
+		read_directory()
 		pane.view = "chat"
-		pane.focus = "draft"
+		pane.focus = if bot_of(device) then "draft" else nil
 		local draft = Model.draft(pane, device.id)
-		if draft.text == "" then
-			Line.set(draft, Chat.SUGGESTIONS[2])
+		if draft.text == "" and bot_of(device) then
+			Line.set(draft, Bot.SUGGESTIONS[2])
 		end
 	end,
 	["open-card"] = function(pane, device)
@@ -1133,6 +1264,14 @@ local begin: { [string]: (pane: Pane, device: Device) -> () } = {
 		open_file(pane, report and report.sheet)
 	end,
 	["open-work"] = function(pane, device)
+		if pane.work == "activity" then
+			-- The whole record is the Bots plugin's to show.
+			local bot = bot_of(device)
+			if bot then
+				pane.cx:open(Bot.link(bot.handle, "activity"))
+			end
+			return
+		end
 		open_file(pane, Home.work_file(pane, device, data_of(device.id)))
 	end,
 	pause = function(pane, device)
@@ -1330,7 +1469,8 @@ local function set_view(pane: Pane, view: string)
 	pane.view = view
 	pane.menu = nil
 	-- The chat's composer takes the keys as its view opens: writing is what the view is for.
-	pane.focus = if view == "chat" then "draft" else nil
+	read_directory()
+	pane.focus = if view == "chat" and bot_of(device_of(pane.selected)) then "draft" else nil
 	if view ~= "control" then
 		pane.paused = nil
 	end
@@ -1378,6 +1518,8 @@ local function menu_rows(pane: Pane): { string }
 		items = Page.more(device)
 	elseif menu and device and menu.id == "actions" then
 		items = Control.menu(device, View.offline_reason(device, os.time()))
+	elseif menu and device and menu.id == "bot" then
+		items = ChatView.menu(bot_view(device))
 	end
 	local rows: { string } = {}
 	for _, item in items do
@@ -1450,7 +1592,15 @@ local function open_in_view(pane: Pane): boolean
 		return false
 	end
 	if pane.view == "chat" then
-		pane.focus = "draft"
+		-- Writing to the bot; without one, the one thing to do about it.
+		local crew_now = bot_view(device)
+		if crew_now.bot then
+			pane.focus = "draft"
+		elseif crew_now.there then
+			start(pane, "bot-give")
+		else
+			return false
+		end
 	elseif pane.view == "control" then
 		pane.focus = "command"
 	elseif pane.view == "protocols" then
@@ -1519,10 +1669,6 @@ local function context(pane: Pane, cx: BlockCx): Kit.Ctx
 			table.insert(problems, tostring(text))
 		end
 	end
-	local fresh = false
-	for _, window in windows do
-		fresh = fresh or tern.now() - window.at < WINDOW_FRESH_MS
-	end
 	return {
 		pane = pane,
 		state = state,
@@ -1532,8 +1678,7 @@ local function context(pane: Pane, cx: BlockCx): Kit.Ctx
 		shown = shown_boxes(pane),
 		device = device,
 		data = if device then data_of(device.id) else nil,
-		talk = if device then talk_of(device.id) else nil,
-		windows = fresh,
+		crew = if device then bot_view(device) else nil,
 		faults = faults,
 		now = os.time(),
 		wide = cx.cols >= WIDE_COLS,
@@ -1557,16 +1702,20 @@ local function focus_node(pane: Pane): string?
 		return "main.body.box.control.bar.tools.find"
 	elseif focus == "command" and pane.view == "control" then
 		return "main.body.box.control.line"
-	elseif focus == "draft" and pane.view == "chat" then
-		return "main.body.box.chat.draft"
+	elseif focus == "draft" and pane.view == "chat" and bot_of(device_of(pane.selected)) then
+		return "dock.draft"
 	end
 	return nil
 end
 
 local function view(pane: Pane, cx: BlockCx): BlockView
 	need(pane)
+	local shown = device_of(pane.selected)
+	if shown then
+		read_bot(pane, shown)
+	end
 	local c = context(pane, cx)
-	if pane.focus == "filter" and not c.wide then
+	if (pane.focus == "filter" and not c.wide) or (pane.focus == "draft" and not (c.crew and c.crew.bot)) then
 		pane.focus = nil
 	end
 	local main: { Node } = { Page.head(c) }
@@ -1590,7 +1739,7 @@ local function view(pane: Pane, cx: BlockCx): BlockView
 			if pane.view == "status" then
 				table.insert(detail, Status(c, device, data, path))
 			elseif pane.view == "chat" then
-				table.insert(detail, ChatView(c, device, path))
+				table.insert(detail, ChatView.view(c, device, path))
 			elseif pane.view == "control" then
 				table.insert(detail, Control.view(c, device, data, path))
 			elseif pane.view == "protocols" then
@@ -1730,10 +1879,10 @@ end
 
 local VIEW_KEYS: { [string]: { [string]: string } } = {
 	status = { s = "read-status", u = "update", x = "cancel-update", e = "more-events" },
-	chat = { g = "agent-open", x = "agent-stop" },
+	chat = { g = "bot-pane", x = "bot-stop", b = "bot-open", y = "copy-install" },
 	control = { s = "read-status", p = "ping", d = "display", space = "pause" },
 	protocols = { o = "open-card" },
-	work = { o = "open-work" },
+	work = { o = "open-work", b = "bot-activity" },
 	files = { o = "open-folder", t = "terminal", y = "copy-path" },
 }
 
@@ -1841,13 +1990,21 @@ local function key(pane: Pane, key: Key, _cx: BlockCx): boolean?
 	elseif pane.view == "control" and k == "w" then
 		open_menu(pane, "actions")
 	elseif pane.view == "work" and (name == "left" or name == "right") then
-		local at = table.find(Model.WORK, pane.work) or 1
-		pane.work = Model.WORK[math.clamp(at + (if name == "left" then -1 else 1), 1, #Model.WORK)]
+		local shown = Model.work_shown(data_of(device.id).home.value)
+		local at = table.find(shown, pane.work) or 1
+		pane.work = shown[math.clamp(at + (if name == "left" then -1 else 1), 1, #shown)]
 	elseif pane.view == "files" and (name == "left" or name == "right") then
 		pane.photo = math.clamp(pane.photo + (if name == "left" then -1 else 1), 0, PHOTOS_SHOWN - 1)
-	elseif pane.view == "chat" and not talk_of(device.id).agent and tonumber(k) and Chat.SUGGESTIONS[tonumber(k) :: number] then
-		Line.set(Model.draft(pane, device.id), Chat.SUGGESTIONS[tonumber(k) :: number])
-		pane.focus = "draft"
+	elseif pane.view == "chat" and k == "u" and crew.there then
+		-- With a bot: its menu (another bot, or letting a picked one go). Without: the bots to pick from.
+		if bot_of(device) then
+			open_menu(pane, "bot")
+		else
+			start(pane, "bot-use")
+		end
+	elseif pane.view == "chat" and tonumber(k) and tonumber(k) :: number >= 1 then
+		-- The choices of the bot's open question.
+		answer_choice(pane, device, tonumber(k) :: number)
 	else
 		local act = VIEW_KEYS[pane.view] and VIEW_KEYS[pane.view][if name == "space" then "space" else k]
 		if not act then
@@ -1897,9 +2054,11 @@ local function event(pane: Pane, ev: UiEvent, _cx: BlockCx)
 			if ev.ev == "activate" then
 				choose(pane)
 			end
-		elseif name == "ideas" and device and ev.ev == "activate" then
-			local text = Chat.SUGGESTIONS[tonumber(item) or 0]
-			if text then
+		elseif (name == "ideas" or name == "choices") and device and ev.ev == "activate" then
+			local text = Bot.SUGGESTIONS[tonumber(item) or 0]
+			if name == "choices" then
+				answer_choice(pane, device, tonumber(item) or 0)
+			elseif text and bot_of(device) then
 				Line.set(Model.draft(pane, device.id), text)
 				pane.focus = "draft"
 			end
@@ -1915,7 +2074,7 @@ local function event(pane: Pane, ev: UiEvent, _cx: BlockCx)
 	elseif ev.ev == "toggle" then
 		if name == "tree" and device and type(ev.key) == "string" then
 			pane.folders[device.id .. "/" .. ev.key] = ev.collapsed ~= true
-		elseif name == "add" or name == "more" or name == "actions" then
+		elseif name == "add" or name == "more" or name == "actions" or name == "bot" then
 			-- A menu the pointer opened or closed: the keys follow it.
 			if ev.open == true then
 				open_menu(pane, name)
@@ -1976,6 +2135,8 @@ local function event(pane: Pane, ev: UiEvent, _cx: BlockCx)
 			end
 		elseif act == "send" and device then
 			send_chat(pane, device)
+		elseif act == "unsend" and type(value) == "string" then
+			unsend(pane, value)
 		elseif act == "send-command" and device then
 			submit_command(pane, device)
 		end
@@ -2003,7 +2164,7 @@ tern.block.define("panel", {
 			sent = {},
 			find = Line.new(),
 			card = {},
-			work = if type(kept.work) == "string" and Model.WORK_TITLES[kept.work] then kept.work else "journal",
+			work = if type(kept.work) == "string" and Model.WORK_TITLES[kept.work] then kept.work else Model.WORK[1],
 			day = {},
 			folders = {},
 			file = {},
@@ -2063,8 +2224,6 @@ tern.on("message", function(ev: HostMessage, _cx: EffectCx): any
 	end
 	if data.op == "summary" then
 		return summary()
-	elseif data.op == "agents" then
-		return agents_seen(if type(data.window) == "string" then data.window else "", data)
 	elseif data.op == "rpc" and type(data.name) == "string" then
 		client.rpc(data.name, if type(data.args) == "table" then data.args else nil, function(result, err)
 			ev:reply(if err then { ok = false, error = err } else { ok = true, data = result })

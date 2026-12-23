@@ -1,6 +1,6 @@
 /**
  * Reading a box's home for the pane, never writing it: what the folder holds (`overview`), a day of its journal
- * as entries (`journal`), its notebook, memory and README as text (`document`), and how its Wi-Fi signal went
+ * as entries (`journal`), its notebook and README as text (`document`), and how its Wi-Fi signal went
  * over the last hours (`history`). Everything is capped, so a home that grew for years still answers at once.
  */
 import { closeSync, openSync, readdirSync, readSync, statSync } from "node:fs";
@@ -9,7 +9,7 @@ import { RequestError } from "./errors.ts";
 import { type DeviceHomes, HOME_MARK } from "./homes.ts";
 
 /** The documents of a home a person reads as they are. */
-export const HOME_DOCUMENTS = ["NOTES.md", "MEMORY.md", "README.md"] as const;
+export const HOME_DOCUMENTS = ["NOTES.md", "README.md"] as const;
 export type HomeDocument = (typeof HOME_DOCUMENTS)[number];
 
 /** The most of a document, and of a day's journal, that is read. */
@@ -280,7 +280,7 @@ export class HomeReader {
     return { days, day: shown, file, entries: parseJournal(read.text), truncated: read.truncated };
   }
 
-  /** The notebook, the memory or the README as text; empty when the home has none. */
+  /** The notebook or the README as text; empty when the home has none. */
   document(
     deviceId: string,
     name: string,

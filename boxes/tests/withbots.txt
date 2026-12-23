@@ -1,0 +1,43 @@
+# Boxes beside the real Bots plugin: a box takes one of the bots, shows its conversation, what is written
+# here is taken by Bots, and "Open in Bots" shows that bot in the Bots pane.
+#   lune run scripts/scenes.luau boxes
+# `.scenes/boxes` is both plugins as one plugins folder, made by that script for the run ("with" in
+# tests/smoke.json): one `plugins load` replaces the other, so the two are loaded together from there.
+# The fake daemon's scene `withbots` names no made-up Bots folder, so the pane reads and writes the data
+# folder of the Bots plugin loaded here. That plugin starts from its made-up crew (TERN_BOTS_SEED in
+# tests/smoke.json) and, with that set, only records and shows: no agent starts and no command runs.
+size 1200 760
+ready
+run "bun boxes/tests/fake_boxd.ts scene withbots"
+plugins load .scenes/boxes
+plugins run plugin.boxes.open
+zoom
+plugins expect "2 of 3 online"
+
+# No bot works in Bench's home: the crew's first bot is picked for it. Without the made-up crew there is
+# nothing to pick, the next expect fails and nothing below is written.
+key Tab
+plugins expect "No bot looks after Bench yet"
+type "u"
+wait 800
+key Enter
+plugins expect "@atlas"
+plugins expect "it is ready to merge"
+plugins expect "not in this box's home"
+wait 800
+shot chat-of-a-bot
+
+# What is written here goes to that bot as the owner's words.
+type "Is the bench box fine"
+key Enter
+plugins expect "Is the bench box fine"
+wait 4000
+
+# The same bot in the Bots pane, with the message Bots took into its conversation.
+key Escape
+type "b"
+plugins expect "Pause everything"
+plugins expect "@atlas"
+plugins expect "Is the bench box fine"
+wait 800
+shot in-bots

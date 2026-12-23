@@ -304,6 +304,14 @@ function stub.host(root: string): Host
 			read = function(path: string): string
 				return h.files[path] or error("no such file: " .. path)
 			end,
+			write = function(path: string, text: string)
+				h.files[path] = text
+			end,
+			-- Folders are not kept: a file is its whole path.
+			mkdir = function() end,
+			remove = function(path: string)
+				h.files[path] = nil
+			end,
 		},
 		kv = {
 			get = function(key: string): any
@@ -507,13 +515,8 @@ export type Window = {
 	copied: { string },
 	focused: { number },
 	opened: { { kind: string, args: any } },
-	-- The agents `cx.agents:list()` reports, their conversations by pane, and what `try_ask` answers.
-	agents: { any },
-	transcripts: { [number]: { any } },
-	ask_status: string,
-	asked: { { pane: number, text: string } },
-	started: { any },
-	interrupted: { number },
+	-- What `tern.route.link` registered, and the terminals `cx.hosts:terminal` opened.
+	link: ((any, any) -> any)?,
 	terminals: { any },
 	-- The sessions of the window, the one shown, and the tabs that were named.
 	sessions: { any },
@@ -547,12 +550,6 @@ function stub.window(root: string, env: { [string]: string }?, files: { [string]
 		copied = {},
 		focused = {},
 		opened = {},
-		agents = {},
-		transcripts = {},
-		ask_status = "accepted",
-		asked = {},
-		started = {},
-		interrupted = {},
 		terminals = {},
 		sessions = { { id = 1, name = "main", host = 0 } },
 		shown = 1,
@@ -589,26 +586,6 @@ function stub.window(root: string, env: { [string]: string }?, files: { [string]
 			window_key = function(): string
 				return "w1"
 			end,
-			agents = {
-				list = function(): { any }
-					return w.agents
-				end,
-				transcript = function(_self: any, pane: number, _opts: any): { any }
-					return w.transcripts[pane] or error("no agent in pane " .. pane)
-				end,
-				try_ask = function(_self: any, pane: number, text: string): any
-					table.insert(w.asked, { pane = pane, text = text })
-					return { status = w.ask_status }
-				end,
-				start = function(_self: any, opts: any): number
-					table.insert(w.started, opts)
-					return 40 + #w.started
-				end,
-				interrupt = function(_self: any, pane: number)
-					table.insert(w.interrupted, pane)
-				end,
-				stop = function() end,
-			},
 			sessions = {
 				current = function(): any
 					for _, session in w.sessions do
@@ -685,6 +662,11 @@ function stub.window(root: string, env: { [string]: string }?, files: { [string]
 			end,
 		},
 		log = { warn = function() end },
+		route = {
+			link = function(fn: (any, any) -> any)
+				w.link = fn
+			end,
+		},
 		json = {
 			encode = stub.encode,
 			decode = stub.decode,
