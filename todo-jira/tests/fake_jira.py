@@ -17,6 +17,7 @@ ME = "acct-owner"
 PEOPLE = {ME: "Sam Owner", "acct-dana": "Dana Example", "acct-dan": "Dan Sample"}
 STATUSES = {"1": ("To Do", "new"), "3": ("In Progress", "indeterminate"), "9": ("Resolved", "done")}
 PRIORITIES = {"2": "High", "3": "Medium"}
+PROJECTS = {"TASK": "Task Tracker", "OTHER": "Other Things"}
 
 
 class IssueServer(Jira):
@@ -37,13 +38,24 @@ class IssueServer(Jira):
                             labels=[], description=None, duedate=None, issuetype="Bug", comments=[]),
         }
         self.comment_ids = 10040
+        # Jira Software: None is a site without it (the Agile API answers 404). A board has its columns in its
+        # order (name, status ids), and either its running sprints (id -> the keys in it) or none (kanban).
+        self.software = [dict(id=7, name="TASK board", type="scrum", project="TASK",
+                            columns=[("To Do", ["1"]), ("Doing", ["3"]), ("Done", ["9"])],
+                            sprints={31: dict(name="Sprint 12", startDate="2026-12-14T08:00:00.000Z",
+                                              endDate="2026-12-28T08:00:00.000Z", keys=["TASK-15"])})]
         # What happens to the next write: "lost" (Jira takes it, the reply never comes), "dropped" (it never
         # arrives) or an HTTP status Jira refuses it with.
         self.fail = None
 
     @property
     def writes(self):
-        return [(method, route) for method, route, _ in self.calls if method != "GET"]
+        return [(method, route) for method, route, _ in self.calls if self.writing(method, route)]
+
+    @staticmethod
+    def writing(method, route):
+        """Whether a request changes Jira: every one that is no GET, but the search, which Jira takes as a POST."""
+        return method != "GET" and route != "/search/jql"
 
     def add_comment(self, key, author, text, created="2026-12-01T09:00:00.000+0000"):
         self.comment_ids += 1
@@ -56,22 +68,76 @@ class IssueServer(Jira):
         self.issues[key]["comments"].append(comment)
         return comment
 
-    def fields(self, issue, names):
+    def fields(self, issue, names, key=""):
         name, category = STATUSES[issue["status"]]
         who = issue["assignee"]
+        project = key.split("-")[0]
+        parent = issue.get("parent")
         every = {
             "summary": issue["summary"], "duedate": issue["duedate"], "labels": list(issue["labels"]),
-            "description": issue["description"], "issuetype": {"name": issue["issuetype"]},
+            "description": issue["description"],
+            "issuetype": {"name": issue["issuetype"], "subtask": issue["issuetype"] == "Sub-task"},
             "status": {"id": issue["status"], "name": name, "statusCategory": {"key": category}},
             "assignee": {"accountId": who, "displayName": PEOPLE[who]} if who else None,
             "priority": {"id": issue["priority"], "name": PRIORITIES[issue["priority"]]} if issue["priority"] else None,
+            "project": {"key": project, "name": PROJECTS.get(project, project)},
+            "parent": {"key": parent, "fields": {"summary": self.issues[parent]["summary"]}} if parent else None,
+            "reporter": {"accountId": "acct-dana", "displayName": PEOPLE["acct-dana"]},
+            "created": issue.get("created", "2026-11-30T09:00:00.000+0000"),
+            "updated": issue.get("updated", "2026-12-20T10:00:00.000+0000"),
+            "resolutiondate": issue.get("resolved"),
+            "comment": {"comments": list(issue["comments"]), "total": len(issue["comments"])},
         }
         return {name: every[name] for name in names}
 
-    def request(self, route, method, body):
+    def found(self, jql):
+        """The issues a query of the plugin finds, as (key, issue): all of them are the account's own."""
+        if "assignee = currentUser()" not in jql:
+            raise AssertionError(("the plugin searched beyond the account's own issues", jql))
+        return [(key, issue) for key, issue in self.issues.items() if issue["assignee"] == ME]
+
+    def agile_answer(self, route):
+        """Jira Software's API: boards, their columns, their running sprints, the issues in each, the backlog."""
+        if self.software is None:
+            raise JiraHttp(404, "Jira Software is not installed.")
+        url = urlsplit(route)
+        query = {name: values[0] for name, values in parse_qs(url.query).items()}
+        page = lambda name, items: {name: items[int(query["startAt"]):][:int(query["maxResults"])], "total": len(items)}
+        if url.path == "/board":
+            return page("values", [dict(id=b["id"], name=b["name"], type=b["type"], location={"projectKey": b["project"]})
+                                   for b in self.software if b["project"] == query["projectKeyOrId"]])
+        found = re.fullmatch(r"/(board|sprint)/(\d+)(?:/(configuration|sprint|issue|backlog))?", url.path)
+        kind, number, part = found.group(1), int(found.group(2)), found.group(3)
+        if kind == "sprint":
+            keys = next(s["keys"] for b in self.software for n, s in b["sprints"].items() if n == number)
+            own = {key for key, _ in self.found(query["jql"])}
+            # A sprint lists its issues by rank, not by key.
+            return page("issues", [{"key": key} for key in keys if key in own])
+        board = next(b for b in self.software if b["id"] == number)
+        if part == "configuration":
+            return {"columnConfig": {"columns": [{"name": name, "statuses": [{"id": s} for s in statuses]}
+                                                 for name, statuses in board["columns"]]}}
+        if part == "sprint":
+            if board["sprints"] is None:
+                raise JiraHttp(400, "The board does not support sprints.")
+            return page("values", [dict(id=n, state="active", name=s["name"], startDate=s["startDate"], endDate=s["endDate"])
+                                   for n, s in board["sprints"].items()])
+        project = [(key, issue) for key, issue in self.found(query["jql"]) if key.split("-")[0] == board["project"]]
+        in_sprint = {key for s in (board["sprints"] or {}).values() for key in s["keys"]}
+        if part == "backlog":
+            return page("issues", [{"key": key} for key, issue in project
+                                   if key not in in_sprint and STATUSES[issue["status"]][1] != "done"])
+        if "statusCategory != Done OR resolved >= -14d" not in query["jql"]:
+            raise AssertionError(("a board without sprints was read without the kanban filter", query["jql"]))
+        return page("issues", [{"key": key} for key, issue in project
+                               if STATUSES[issue["status"]][1] != "done" or issue.get("resolved", "") >= "2026-12-10"])
+
+    def request(self, route, method, body, agile=False):
         self.calls.append((method, route, json.loads(json.dumps(body))))
+        if agile:
+            return self.agile_answer(route)
         fail = None
-        if method != "GET":
+        if self.writing(method, route):
             fail, self.fail = self.fail, None
         if fail == "dropped":
             raise NoReply("No reply from Jira.")
@@ -90,13 +156,22 @@ class IssueServer(Jira):
         if url.path == "/user/assignable/search":
             return [{"accountId": account, "displayName": name} for account, name in PEOPLE.items()
                     if query["query"].lower() in name.lower()]
+        if url.path == "/search/jql":
+            return {"isLast": True, "issues": [{"id": issue["id"], "key": key, "fields": self.fields(issue, body["fields"], key)}
+                                               for key, issue in self.found(body["jql"])]}
+        listed = re.fullmatch(r"/project/([A-Z]+)/statuses", url.path)
+        if listed:
+            every = [{"id": sid, "name": name, "statusCategory": {"key": category}} for sid, (name, category) in STATUSES.items()]
+            # Jira lists them per issue type, the same status under several.
+            return [{"name": "Task", "statuses": every}, {"name": "Bug", "statuses": every[:2]}]
         found = re.fullmatch(r"/issue/([A-Z]+-\d+)(?:/(transitions|assignee|comment)(?:/(\d+))?)?", url.path)
         issue = self.issues.get(found.group(1)) if found else None
         if issue is None:
             raise JiraHttp(404, "Issue does not exist or you do not have permission to see it.")
         part, comment_id = found.group(2), found.group(3)
         if part is None and method == "GET":
-            return {"id": issue["id"], "key": found.group(1), "fields": self.fields(issue, query["fields"].split(","))}
+            return {"id": issue["id"], "key": found.group(1),
+                    "fields": self.fields(issue, query["fields"].split(","), found.group(1))}
         if part is None and method == "PUT":
             for name, value in body["fields"].items():
                 if name == "priority" and value is not None:

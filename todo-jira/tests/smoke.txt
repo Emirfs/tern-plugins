@@ -1,5 +1,41 @@
-# The pane asks its Python backend for the activity log and draws it, in a headless Tern:
-# lune run scripts/scenes.luau todo-jira
-size 1200 760
-plugins run plugin.todo-jira.activity
-plugins expect "0 writes to Jira"
+# The pane over the made-up Jira of tests/demo_backend.py, in a headless Tern (smoke.json points the plugin at
+# it; nothing here reaches a real Jira): lune run scripts/scenes.luau todo-jira
+# Every step waits for what it changes on screen: a key's effect is not there the moment the key was sent.
+size 1500 800
+plugins run plugin.todo-jira.board
+# The board: the running sprint, Jira's columns, a card under its status; "read" is there once Jira answered.
+plugins expect "Sprint 12"
+plugins expect "In Review"
+plugins expect "Retry the OTA download when the link drops"
+plugins expect "read "
+zoom
+shot board
+# A card opens the issue in the sheet at the right; `c` gives its comment field the keys, Ctrl+Enter posts.
+click "[data-id='main.board.columns.c2.cards.DEMO-142']"
+expect-node "[data-id='layer.issue.draft']"
+shot issue
+type "c"
+plugins expect "leave the field"
+type "Bench run passed."
+key ctrl+Enter
+plugins expect "hand to agent"
+key Escape
+plugins expect "backlog"
+# A card dragged to another column goes there through a transition the made-up Jira offers.
+hover "[data-id='main.board.columns.c1.cards.DEMO-158']"
+down
+move 500 420
+move 560 400
+hover "[data-id='main.board.columns.c2']"
+up
+expect-node "[data-id='main.board.columns.c2.cards.DEMO-158']"
+# `>` sends the selected card (the one that was open) one column on.
+type ">"
+expect-node "[data-id='main.board.columns.c3.cards.DEMO-142']"
+# Both moves and the comment are in the history, each with its undo.
+key Tab
+plugins expect "Everything written to Jira from Tern"
+plugins expect "Comment: Bench run passed."
+plugins expect "Moved to In Progress"
+plugins expect "Moved to In Review"
+shot history

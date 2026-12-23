@@ -1,0 +1,62 @@
+/* The Jira board's own shapes: a column is a faint well, a card a raised face on it, as on Jira's board.
+   Everything else is drawn by Tern's kinds. Colours come from the theme. */
+
+/* More columns than the pane is wide: the board scrolls sideways, as Jira's does. */
+.sf-main[data-surface='plugin.todo-jira.board'] [data-role='todo-jira.columns'] {
+	overflow-x: auto;
+}
+
+.sf-main[data-surface='plugin.todo-jira.board'] [data-role='todo-jira.column'] {
+	background: var(--fill-1);
+	border-radius: var(--r-card);
+	padding: 10px 8px 8px;
+	min-height: calc(6 * var(--sf-lh));
+}
+
+.sf-main[data-surface='plugin.todo-jira.board'] [data-role='todo-jira.column-name'] {
+	padding: 0 4px 2px;
+	font-size: 11px;
+	font-weight: 600;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--t2);
+}
+
+/* A card is as wide as its column whatever it holds: a long word or a long parent is cut, never the column. */
+.sf-main[data-surface='plugin.todo-jira.board'] [data-role='todo-jira.card'] {
+	background: light-dark(var(--bg-3), var(--bg-5));
+	border-radius: var(--r-ctl);
+	box-shadow: inset 0 0 0 1px var(--l2), 0 1px 1px var(--l1);
+	box-sizing: border-box;
+	width: 100%;
+	min-width: 0;
+	overflow: hidden;
+	padding: 9px 10px 8px;
+}
+
+.sf-main[data-surface='plugin.todo-jira.board'] [data-role='todo-jira.card']:hover {
+	box-shadow: inset 0 0 0 1px var(--l3), 0 1px 2px var(--l2);
+}
+
+/* The card the keys act on. */
+.sf-main[data-surface='plugin.todo-jira.board'] [data-role='todo-jira.card'][data-mark='pick'] {
+	box-shadow: inset 0 0 0 1.5px var(--l4), 0 1px 2px var(--l2);
+}
+
+.sf-main[data-surface='plugin.todo-jira.board'] [data-role='todo-jira.parent'] {
+	font-size: 11px;
+	font-weight: 550;
+}
+
+/* The open issue's summary and its section heads, in the sheet. */
+.sf-layer[data-surface='plugin.todo-jira.board'] [data-role='todo-jira.title'] {
+	font-size: 17px;
+	font-weight: 600;
+	line-height: 1.3;
+	letter-spacing: -0.014em;
+}
+
+.sf-layer[data-surface='plugin.todo-jira.board'] [data-role='todo-jira.heading'] {
+	font-weight: 600;
+	padding-top: 4px;
+}

@@ -22,8 +22,17 @@ KEY = re.compile(r"[A-Z][A-Z0-9_]*-[1-9][0-9]*")
 COMMENT_ROUTE = re.compile(r"/issue/[A-Z][A-Z0-9_]*-[1-9][0-9]*/comment/[0-9]+")
 FIELDS = "summary,status,duedate,assignee"
 READ_FIELDS = "summary,status,issuetype,priority,assignee,labels,description"
+# What a card on the pane's board and its issue sheet show, on top of FIELDS.
+CARD_FIELDS = "issuetype,priority,labels,project,parent,reporter,created,updated,resolutiondate,comment,description"
 EDITABLE = "summary,description,priority,labels,assignee"
 LANES = {"new": "Todo", "indeterminate": "Doing", "done": "Done"}
+CATEGORY_ORDER = {"new": 0, "indeterminate": 1, "done": 2}
+MINE_JQL = "assignee = currentUser()"
+# What a kanban board shows: everything not done, and what was done in the last two weeks.
+KANBAN_JQL = "statusCategory != Done OR resolved >= -14d"
+KANBAN_DAYS = 14
+# How long a logged write without an answer counts as still being sent (a request waits 12 s for its reply).
+SENDING_S = 60
 
 
 class UserError(Exception):
@@ -95,6 +104,25 @@ def issue_view(issue):
     return dict(key=required(KEY, issue["key"]), id=issue["id"],
                 title=board_summary(f["summary"]), due=f.get("duedate") or "",
                 status=f["status"]["id"], status_name=f["status"]["name"], lane=LANES.get(category, "Todo"))
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def card_view(f):
+    """The facts of an issue its card and its sheet show, from the CARD_FIELDS of a search."""
+    name = lambda field, of="name": (f.get(field) or {}).get(of) or ""
+    parent = f.get("parent") or {}
+    return dict(type=name("issuetype"), subtask=bool((f.get("issuetype") or {}).get("subtask")),
+                priority=name("priority"), labels=list(f.get("labels") or []),
+                project=name("project", "key"), project_name=name("project"),
+                parent={"key": parent["key"], "title": board_summary((parent.get("fields") or {}).get("summary") or "")}
+                if parent.get("key") else None,
+                reporter=name("reporter", "displayName"), assignee=name("assignee", "displayName"),
+                category=f["status"]["statusCategory"]["key"],
+                created=local_time(f.get("created")) if f.get("created") else "",
+                resolved=(f.get("resolutiondate") or "")[:10])
 
 
 INLINE_MARKS = {"strong": "**", "em": "*", "strike": "~~", "code": "`"}
@@ -240,8 +268,24 @@ class Jira:
             raise UserError("Nothing in Jira is deleted from here but a comment this plugin posted.")
         return self.request(route, method, body)
 
-    def request(self, route, method, body):
-        request = Request(self.root + route, method=method,
+    def agile(self, route):
+        """One read of Jira Software's own API (boards, sprints, backlogs); nothing is ever written there."""
+        return self.request(route, "GET", None, agile=True)
+
+    def agile_all(self, route, name):
+        """Every item of an Agile API list (`values` or `issues`), page by page."""
+        found = []
+        join = "&" if "?" in route else "?"
+        while True:
+            page = self.agile(f"{route}{join}startAt={len(found)}&maxResults=100") or {}
+            items = page.get(name) or []
+            found.extend(items)
+            total = page.get("total")
+            if not items or page.get("isLast") is True or (isinstance(total, int) and len(found) >= total):
+                return found
+
+    def request(self, route, method, body, agile=False):
+        request = Request((self.site + "/rest/agile/1.0" if agile else self.root) + route, method=method,
                           headers={"Authorization": self.auth, "Accept": "application/json",
                                    "Content-Type": "application/json"},
                           data=json.dumps(body).encode() if body is not None else None)
@@ -296,17 +340,119 @@ class Jira:
         return found
 
     def overview(self):
+        """Every issue assigned to the account, as a card and its sheet show it: its facts, its description
+        and every comment as Markdown."""
         me = self.me()["accountId"]
         issues = []
-        for raw in self.search(FIELDS.split(",") + ["comment", "description", "updated"]):
+        for raw in self.search(FIELDS.split(",") + CARD_FIELDS.split(",")):
             view = issue_view(raw)
             url = f"{self.site}/browse/{view['key']}"
             fields = raw["fields"]
+            view.update(card_view(fields))
             view.update(url=url, updated=(fields.get("updated") or "")[:16].replace("T", " "),
                         description=adf_markdown(fields["description"]) if fields.get("description") else "",
                         comments=[comment_view(c, me, url) for c in self.comments(view["key"], fields.get("comment") or {})])
             issues.append(view)
         return issues
+
+    def boards(self, project):
+        """The project's Jira Software boards; None on a site without Jira Software."""
+        try:
+            found = self.agile_all("/board?" + urlencode({"projectKeyOrId": project}), "values")
+        except JiraHttp as exc:
+            if exc.status not in (403, 404):
+                raise
+            return None
+        return [{"id": b["id"], "name": b.get("name") or f"Board {b['id']}", "type": b.get("type") or "kanban"}
+                for b in found if isinstance(b.get("id"), int)]
+
+    def columns(self, board_id):
+        """The board's columns in its order, each with the ids of the statuses it holds."""
+        config = self.agile(f"/board/{board_id}/configuration") or {}
+        return [{"name": c.get("name") or "", "statuses": [s["id"] for s in c.get("statuses") or [] if s.get("id")]}
+                for c in (config.get("columnConfig") or {}).get("columns") or []]
+
+    def active_sprints(self, board_id):
+        """The board's running sprints; None for a board that has no sprints (Jira answers 400)."""
+        try:
+            found = self.agile_all(f"/board/{board_id}/sprint?state=active", "values")
+        except JiraHttp as exc:
+            if exc.status != 400:
+                raise
+            return None
+        return [{"id": s["id"], "name": s.get("name") or f"Sprint {s['id']}",
+                 "start": (s.get("startDate") or "")[:10], "end": (s.get("endDate") or "")[:10]}
+                for s in found if s.get("state") == "active" and isinstance(s.get("id"), int)]
+
+    def listed(self, route, jql):
+        """The keys of the account's issues an Agile list holds, in its order (a board's order is its rank)."""
+        return [required(KEY, issue["key"]) for issue in
+                self.agile_all(route + "?" + urlencode({"fields": "status", "jql": jql}), "issues")]
+
+    def statuses(self, project):
+        """A project's statuses as Jira lists them per issue type, merged in Jira's order: one column each."""
+        seen = {}
+        for kind in self.api(f"/project/{project}/statuses") or []:
+            for status in kind.get("statuses") or []:
+                name = status.get("name")
+                if name:
+                    column = seen.setdefault(name, {"name": name, "statuses": [], "category": status["statusCategory"]["key"]})
+                    if status["id"] not in column["statuses"]:
+                        column["statuses"].append(status["id"])
+        return list(seen.values())
+
+    def board(self, issues, project=None):
+        """Where the account's issues (`issues`, as `overview` gives them) sit on a project's board: the board
+        Jira Software has for the project (the one config.json's `boards` names for it, else its first scrum
+        board, else its first), its columns in its order, the issues of its running sprints (a board without
+        sprints: what is not done, and what was done in the last two weeks) and its backlog, which is never in
+        the columns. A site without Jira Software, or a project without a board, gets a column per status."""
+        names, open_count = {}, {}
+        for issue in issues:
+            names[issue["project"]] = issue["project_name"] or issue["project"]
+            open_count[issue["project"]] = open_count.get(issue["project"], 0) + (issue["category"] != "done")
+        view = dict(projects=[{"key": key, "name": names[key]} for key in sorted(names)], project="", agile=False,
+                    boards=[], board=None, sprints=[], columns=[], keys=[], backlog=[])
+        if not names:
+            return view
+        if project not in names:
+            wanted = config().get("project")
+            # The project the account has the most open issues in.
+            project = wanted if wanted in names else max(sorted(names), key=lambda key: open_count[key])
+        view["project"] = project
+        mine = [issue for issue in issues if issue["project"] == project]
+        boards = self.boards(project)
+        if boards:
+            stored = (config().get("boards") or {}).get(project)
+            board = (next((b for b in boards if b["id"] == stored), None)
+                     or next((b for b in boards if b["type"] == "scrum"), None) or boards[0])
+            sprints = self.active_sprints(board["id"]) if board["type"] != "kanban" else None
+            if sprints is None:
+                keys = self.listed(f"/board/{board['id']}/issue", f"{MINE_JQL} AND ({KANBAN_JQL})")
+            else:
+                keys = [key for sprint in sprints for key in self.listed(f"/sprint/{sprint['id']}/issue", MINE_JQL)]
+            try:
+                backlog = self.listed(f"/board/{board['id']}/backlog", MINE_JQL)
+            except JiraHttp as exc:
+                if exc.status not in (400, 404):
+                    raise
+                backlog = []
+            known = {issue["key"] for issue in mine}
+            on_board = [key for key in dict.fromkeys(keys) if key in known]
+            view.update(agile=True, boards=boards, board=board, sprints=sprints or [], columns=self.columns(board["id"]),
+                        keys=on_board, backlog=[key for key in dict.fromkeys(backlog) if key in known and key not in on_board])
+            return view
+        view["agile"] = boards is not None
+        columns = self.statuses(project)
+        for issue in mine:
+            if not any(issue["status"] in column["statuses"] for column in columns):
+                columns.append({"name": issue["status_name"], "statuses": [issue["status"]], "category": issue["category"]})
+        order = sorted(range(len(columns)), key=lambda i: (CATEGORY_ORDER.get(columns[i]["category"], 1), i))
+        view["columns"] = [{"name": columns[i]["name"], "statuses": columns[i]["statuses"]} for i in order]
+        since = datetime.fromtimestamp(now().timestamp() - KANBAN_DAYS * 86400, timezone.utc).strftime("%Y-%m-%d")
+        view["keys"] = [issue["key"] for issue in mine
+                        if issue["category"] != "done" or (issue["resolved"] or issue["updated"][:10]) >= since]
+        return view
 
     def mine(self, item, fields=FIELDS):
         """The issue as Jira has it now, only while it is in scope: assigned to the token's account and, when the
@@ -459,25 +605,32 @@ class Jira:
             raise UserError("The Jira comment was read back but did not match the preview; check the card.")
         return {"id": added, "posted": True}
 
-    def move(self, item, to):
-        """Moves the issue to the status, or through the transition, named `to` among those Jira offers now.
+    def move(self, item, to=None, statuses=None):
+        """Moves the issue to the status, or through the transition, named `to` among those Jira offers now;
+        with `statuses` (the status ids of a board column) into the first of them a transition leads to.
         Returns the status it is in and whether anything was written."""
         self.settle(item, "move")
         current = self.owned(item)
         key = current["key"]
-        wanted = to.lower()
-        if current["status_name"].lower() == wanted:
-            return {"to": current["status_name"], "written": False}
+        wanted = (to or "").lower()
+        there = current["status"] in statuses if statuses is not None else current["status_name"].lower() == wanted
+        if there:
+            category = next((name for name, lane in LANES.items() if lane == current["lane"]), "new")
+            return {"to": current["status_name"], "status": current["status"], "category": category, "written": False}
         offered = self.offered(key)
-        chosen = (next((t for t in offered if t["to"].lower() == wanted), None)
-                  or next((t for t in offered if t["name"].lower() == wanted), None))
+        if statuses is not None:
+            chosen = next((t for t in offered if t["status"] in statuses), None)
+            to = to or "that column"
+        else:
+            chosen = (next((t for t in offered if t["to"].lower() == wanted), None)
+                      or next((t for t in offered if t["name"].lower() == wanted), None))
         if chosen is None:
             listed = "; ".join(f"{t['name']} → {t['to']}" for t in offered) or "none"
             raise UserError(f'Jira offers no transition to "{to}" for {key} now. It offers: {listed}.')
         self.apply(current, chosen)
         if self.owned(item)["status"] != chosen["status"]:
             raise UserError(f"The move of {key} could not be verified; read the issue again.")
-        return {"to": chosen["to"], "written": True}
+        return {"to": chosen["to"], "status": chosen["status"], "category": chosen["category"], "written": True}
 
     def person(self, key, who):
         """The one assignable person a name or e-mail means; several or none is the caller's to sort out."""
@@ -720,13 +873,22 @@ def local_time(at):
         return str(at)[:16].replace("T", " ")
 
 
+def sending(entry):
+    """Whether an unconfirmed write may simply be on its way still: it was logged under a minute ago."""
+    try:
+        sent = datetime.fromisoformat(str(entry.get("at")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return bool(entry.get("unconfirmed")) and 0 <= (now() - sent).total_seconds() < SENDING_S
+
+
 def activity_view(log, limit=200):
     """The log for the pane, newest first; `back` says what Undo would do and is empty when there is nothing to
-    undo; `unconfirmed` marks a write whose reply never came."""
+    undo; `unconfirmed` marks a write whose reply never came, `sending` one that may still be on its way."""
     return [dict(id=e["id"], when=local_time(e.get("at")), key=str(e.get("key") or ""), kind=str(e.get("kind") or ""),
                  text=str(e.get("text") or "")[:400], by="agent" if e.get("by") == "agent" else "you",
                  undone=local_time(e["undone_at"]) if e.get("undone_at") else "", unconfirmed=bool(e.get("unconfirmed")),
-                 back="" if e.get("undone_at") else back_text(e))
+                 sending=sending(e), back="" if e.get("undone_at") else back_text(e))
             for e in log.entries()[:limit]]
 
 
@@ -743,13 +905,26 @@ def dispatch(data):
     jira = Jira()
     if op == "assigned":
         return jira.assigned()
-    if op == "overview":
+    if op == "board":
+        # The pane: every issue of the account with its comments, and where each sits on the project's board.
         issues = jira.overview()
         _, written = vault.sync(issues)
         vault.commit(written, f"docs(jira): sync {len(written)} card notes from Jira")
         for issue in issues:
             issue["note"] = str(vault.note_path(issue["key"]))
-        return issues
+        project = data.get("project")
+        return {"site": jira.site, "me": jira.me().get("displayName") or "", "issues": issues,
+                "board": jira.board(issues, project if isinstance(project, str) else None)}
+    if op == "offered":
+        # The statuses the issue can go to from where it is, for its sheet's status menu.
+        return jira.offered(jira.owned(data)["key"])
+    if op == "move":
+        # The pane's own move: a card dropped on a column (`statuses`), or a status picked on the sheet (`to`).
+        statuses, to = data.get("statuses"), data.get("to")
+        if not isinstance(statuses, list) and not (isinstance(to, str) and to):
+            raise UserError("The move names no status and no column.")
+        return jira.move(data, to if isinstance(to, str) else None,
+                         [str(s) for s in statuses] if isinstance(statuses, list) else None)
     if op == "brief":
         # What an agent handed this card starts from: the card as Jira has it now, not the board's one-line title.
         found = jira.read(data["key"])
@@ -771,10 +946,14 @@ def dispatch(data):
     raise UserError("Unknown Todo operation.")
 
 
-if __name__ == "__main__":
+def main():
     try:
         print(json.dumps({"data": dispatch(json.load(sys.stdin))}, ensure_ascii=True))
     except UserError as exc:
         print(json.dumps({"error": str(exc)}))
     except (ValueError, TypeError, KeyError, OSError) as exc:
         print(json.dumps({"error": f"Todo · Jira: could not read the data ({type(exc).__name__})."}))
+
+
+if __name__ == "__main__":
+    main()

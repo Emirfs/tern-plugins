@@ -21,8 +21,10 @@ function Runner.env(): { [string]: string }
 	return env
 end
 
+-- TERN_TODO_BACKEND names another script than backend.py, from the plugin's folder: the tests' made-up Jira
+-- (`tests/demo_backend.py`).
 function Runner.argv(): { string }
-	return { tern.getenv("TERN_TODO_PYTHON") or "python", "-B", "backend.py" }
+	return { tern.getenv("TERN_TODO_PYTHON") or "python", "-B", tern.getenv("TERN_TODO_BACKEND") or "backend.py" }
 end
 
 -- Process result → (data, error). The error text is shown to the user.

@@ -1,9 +1,10 @@
 # Todo · Jira
 
-Uses Tern's existing `~/TODO.md` board; it does not create a separate list or a copy of Jira.
-Requires Python 3.10 or newer and nothing else. Install with `tern plugin link <clone>/todo-jira`.
+The Jira issues assigned to you, in a pane laid out as Jira's own board: the project's columns, a card per
+issue, the issue in a sheet beside them. The same issues are kept in Tern's `~/TODO.md` board, and agents get
+Jira tools. Requires Python 3.10 or newer and nothing else. Install with `tern plugin link <clone>/todo-jira`.
 
-![The Jira pane with sample cards: the card list, and the selected card's memory note, description and comments](docs/screenshot.webp)
+![The Jira pane over sample issues: a sprint's cards in four columns, with their types, labels, due dates and priorities](docs/screenshot.png)
 
 ## Setup
 
@@ -15,7 +16,9 @@ Linux: `~/.local/state/tern/plugin-data/todo-jira/`):
 {
   "jira_url": "https://<site>.atlassian.net",
   "vault": "C:/path/to/the/memory/vault",
-  "agent_writes": "allow"
+  "agent_writes": "allow",
+  "project": "DEMO",
+  "boards": { "DEMO": 7 }
 }
 ```
 
@@ -23,6 +26,8 @@ Linux: `~/.local/state/tern/plugin-data/todo-jira/`):
 | --- | --- |
 | `jira_url` | The Jira Cloud site (`TERN_JIRA_URL` when the file does not name one). Only `https://<site>.atlassian.net` is accepted. |
 | `vault` | The memory vault (optional; see **Memory vault** below). |
+| `project` | Optional: the project the pane opens on. Without it, the one you have the most open issues in. |
+| `boards` | Optional: for a project with several boards in Jira Software, the id of the one to show (the number in the board's address). Without it, the project's first scrum board, else its first board. |
 | `agent_writes` | `"allow"` (the default) lets the agents' Jira tools write. `"refuse"` turns them off: a writing tool then sends nothing and tells the agent that you turned agent writes off and what the call would have done. Any other value refuses too, so a typo never allows. Reading stays on, and so do your own writes from the board. |
 
 The Jira e-mail and API token are read from the token file `~/.jira_token.txt`, on two separate lines in that
@@ -32,13 +37,8 @@ Markdown board.
 
 ## What it does
 
-- **Jira pane (cards and comments)**: shows the cards assigned to this account and every comment on each card
-  (author, date, Markdown text; your own comments are marked "you", newest first). It refreshes every five
-  minutes and on `r`; `d` shows finished cards, the arrow keys move, and `enter` or a double click opens the
-  card in Jira. Right-click a row for **Hand to agent**, **Open in Jira**, **Open memory note** and **Copy
-  link**. `a` switches to the activity (below); the command **Jira pane (cards and comments)** brings an
-  open pane back to its cards.
-- **Hand to agent** (the row menu, `h` in the pane, or the command **Hand a card to an agent**): pick the
+- **Board (the issues assigned to me)** opens the pane. See **The pane** below.
+- **Hand to agent** (the card menu, `h` in the pane, or the command **Hand a card to an agent**): pick the
   folder the agent works in, and a Tern agent block starts there with a brief built from the card as Jira has
   it now: key, title, link, status, type, priority, the description and the latest eight comments, plus how to
   work on it. The last folder is remembered for each Jira project and offered first the next time. The brief
@@ -57,12 +57,43 @@ Markdown board.
   home folder or `C:\`, whichever exists). The plugin rewrites only the frontmatter and the **Sent to Jira**
   section (your Jira comments) from Jira; the Summary, Log, Open, Decisions and Jira draft sections belong to
   you and your agents and are never touched. If the vault is a git repository, changed notes are saved in a
-  single commit. The Jira pane shows a card's filled sections; right-click **Open memory note** opens the file.
+  single commit. An issue's sheet shows its note's filled sections; **Open memory note** in the card menu
+  opens the file.
 - **Changes** and **Fill**: when the note's **Jira draft** section is filled, that text (Markdown) is offered as
   the card's progress comment. **Fill · Send this text to Jira** adds it to Jira after approval; it does not
   change the description or the status, and it does not send the text again if the same text is already
   there. The sent draft is cleared in the note and moves to the **Sent to Jira** list. Telling Carly **fill**
   also opens the preview; nothing is written without your approval in the picker.
+
+## The pane
+
+Only issues assigned to the account of the token are ever shown, read or written.
+
+**Board.** The project's board as Jira Software has it: its columns in its order, the issues of the running
+sprint (a board without sprints: what is not done, and what was done in the last two weeks), the sprint's
+name, dates and days left above them, and the backlog folded under them, never in the columns. A project
+without a board, or a site without Jira Software, gets a column per status instead. With issues in several
+projects, the menu in the head row picks the project.
+
+A card shows the issue's summary, its parent, its labels, its type and key, a due date (amber when it is two
+days away, red once it is past), its number of comments and its priority when that is not the middle one.
+
+- **Move.** Drag a card to another column, press `<` or `>` on the selected card, or use **Move to** in the
+  card menu: the issue goes through a transition Jira offers into one of that column's statuses. The card
+  stands in its new column while Jira is asked; when Jira offers no such transition, the card goes back and
+  the pane says which transitions it does offer.
+- **Open.** A click or `enter` opens the issue in a sheet at the right: its status as a menu of where it can
+  go from there, priority, due date, labels, parent, assignee and reporter, the description, and every comment,
+  newest first. `c` puts the caret in the comment field; `enter` is a new line and `ctrl+enter` (or **Save**)
+  posts the comment, once, as Markdown. `o` opens the issue in Jira, `h` hands it to an agent, `esc` closes.
+- **Filter.** `/` filters the cards by any words of the key, the summary, a label, the type or the status.
+- The pane reads Jira when it opens, every five minutes and on `r`. It draws the board it read last at once and
+  reads behind it; when Jira cannot be read, that board stays, under a line that says so.
+
+**History** (`tab`, or the command **History (writes to Jira and undo)**): every write this plugin sent to
+Jira. See **History and undo** below.
+
+Keys are shown along the bottom of the pane for the view you are in.
 
 ## Jira tools for agents
 
@@ -84,14 +115,14 @@ repository's `scripts/` register it with omp and Claude Code.
 - Nothing deletes or archives an issue. The only `DELETE` the plugin ever sends removes a comment that it
   posted itself and that you undo.
 
-## Activity and undo
+## History and undo
 
-Every write the plugin sends to Jira is logged with how to take it back: the agents' tool calls, and your
-own **Send to Jira** and **Fill**. The command **Activity (writes to Jira and undo)**, or `a` in the pane,
-lists them newest first: when, the card, what was written, by an agent or by you, and whether it was undone.
+Every write the plugin sends to Jira is logged with how to take it back: the agents' tool calls, your moves
+and comments in the pane, and your own **Send to Jira** and **Fill**. The pane's History view lists them
+newest first: when, the issue, what was written, by an agent or by you, and whether it was undone.
 
-**Undo** on a row (right-click, or `u`) first asks, saying what will change; `enter` confirms, `esc` keeps
-the write.
+**Undo** on a row (the button, right-click, or `u`) first asks, saying what will change; `enter` confirms,
+`esc` keeps the write.
 
 | Write | Undo |
 | --- | --- |
@@ -121,7 +152,8 @@ not itself logged: the row is marked undone.
 
 | File | Holds |
 | --- | --- |
-| `host.luau`, `window.luau`, `sync.luau`, `lib/` | The pane, the commands and the board sync. |
+| `host.luau`, `style.css`, `lib/board.luau`, `lib/field.luau` | The pane: its views, the board's own shapes, where a card goes, the text fields. |
+| `window.luau`, `sync.luau`, `lib/` | The commands, Hand to agent and the TODO board sync. |
 | `backend.py` | The Jira client and the pane's operations (JSON on stdin, JSON on stdout). |
 | `jira_mcp.py`, `mcp_stdio.py`, `agents.json` | The agents' tools. `mcp_stdio.py` is a copy of `shared/mcp_stdio.py`. |
 | `activity.py` | The activity log. |
@@ -130,9 +162,17 @@ not itself logged: the row is marked undone.
 
 ## Checks
 
-Nothing here contacts a real Jira: the tests run against a Jira that lives in memory.
+Nothing here contacts a real Jira: the tests run against a Jira that lives in memory (`tests/fake_jira.py`).
 
 ```
 python -B -m unittest discover -s todo-jira/tests
 lune run todo-jira/tests/run.luau
+lune run scripts/scenes.luau todo-jira
 ```
+
+The last one opens the pane in a headless Tern and plays `tests/smoke.txt`: the board, an issue's sheet, a
+move and the history. `tests/smoke.json` sets `TERN_TODO_BACKEND=tests/demo_backend.py`, which makes the
+plugin run that script instead of `backend.py`: the same backend over a made-up Jira with sample issues that
+remembers what it is told between runs. The README's screenshot is that scenario's `board` shot. The variable
+is for headless runs, which keep the plugin's data in a scratch folder: set in your own Tern it would log
+made-up writes beside your real ones.

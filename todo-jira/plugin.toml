@@ -1,10 +1,12 @@
 schema = 1
 id = "todo-jira"
 name = "Todo · Jira"
-version = "0.3.0"
-description = "Jira cards in Tern's TODO.md board, a pane with their comments and an undoable log of every write, Jira tools for agents over MCP, and memory-vault draft previews."
+version = "0.4.0"
+description = "The Jira issues assigned to you as Jira's own board: cards to drag between columns, an issue sheet with comments, an undoable history of every write, Jira tools for agents over MCP, and the same cards in Tern's TODO.md board."
+icon = "kanban"
 host = "host.luau"
 window = "window.luau"
+styles = ["style.css"]
 
 [[blocks]]
 id = "board"

@@ -367,7 +367,7 @@ end)
 
 local PANE_KIND = "todo-jira.board"
 
-local function openPane(cx: WindowCx, view: "cards" | "activity")
+local function openPane(cx: WindowCx, view: "board" | "history")
 	for _, pane in cx.session:panes() do
 		if pane.block == PANE_KIND and not pane.parked then
 			cx.layout:focus(pane.pane)
@@ -376,15 +376,15 @@ local function openPane(cx: WindowCx, view: "cards" | "activity")
 			return
 		end
 	end
-	local args: {string}? = if view == "activity" then {"activity"} else nil
+	local args: {string}? = if view == "history" then {"history"} else nil
 	if cx:new_block(PANE_KIND, args, "beside") == nil then
 		cx:toast("error", "Could not open the Jira pane", "The plugin's host half is not loaded; check its state with `tern plugin list`.")
 	end
 end
 
 tern.command({id = "pull", title = "Todo · Jira: Refresh from Jira", run = function(cx) refresh(cx, false, nil) end})
-tern.command({id = "board", title = "Todo · Jira: Jira pane (cards and comments)", run = function(cx) openPane(cx, "cards") end})
-tern.command({id = "activity", title = "Todo · Jira: Activity (writes to Jira and undo)", icon = "history", run = function(cx) openPane(cx, "activity") end})
+tern.command({id = "board", title = "Todo · Jira: Board (the issues assigned to me)", icon = "kanban", run = function(cx) openPane(cx, "board") end})
+tern.command({id = "history", title = "Todo · Jira: History (writes to Jira and undo)", icon = "history", run = function(cx) openPane(cx, "history") end})
 tern.command({id = "changes", title = "Todo · Jira: Changes", run = function(cx) preview(cx, false) end})
 tern.command({id = "fill", title = "Todo · Jira: Fill", run = function(cx) preview(cx, true) end})
 tern.command({id = "hand", title = "Todo · Jira: Hand a card to an agent", run = handPick})

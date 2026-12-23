@@ -17,8 +17,10 @@ export type Entry = {
 	undone: string,
 	-- What Undo would do; "" when it is undone or cannot be undone.
 	back: string,
-	-- Jira never answered the write: it may or may not be there.
+	-- Jira never answered the write: it may or may not be there. `sending`: it was logged a moment ago and may
+	-- simply be on its way still.
 	unconfirmed: boolean,
+	sending: boolean?,
 }
 
 local WHAT_MAX = 120
@@ -48,13 +50,15 @@ function Activity.who(entry: Entry): string
 end
 
 function Activity.undoable(entry: Entry): boolean
-	return entry.undone == "" and entry.back ~= ""
+	return entry.undone == "" and entry.back ~= "" and not entry.sending
 end
 
 -- The row's last column: empty while the write stands and can be taken back.
 function Activity.state(entry: Entry): string
 	if entry.undone ~= "" then
 		return "undone " .. entry.undone
+	elseif entry.sending then
+		return "being sent"
 	elseif entry.unconfirmed then
 		return "unconfirmed: no reply from Jira"
 	end

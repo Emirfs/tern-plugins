@@ -8,6 +8,9 @@ local serde = require("@lune/serde")
 
 local stub = {}
 
+-- Stands for `tern.json.null`.
+local NULL = table.freeze({})
+
 export type Proc = { request: any, done: (any) -> () }
 
 export type Harness = {
@@ -19,6 +22,11 @@ export type Harness = {
 	-- What was opened: `from` says through which cx ("pane": the one the block keeps, "sender": the one an event
 	-- or key came with, which acts in the window that sent it), `window` the window key it named, if any.
 	opened: { { target: string, from: string, window: string? } },
+	copied: { string },
+	-- The node that was last given the caret with a `focus` frame op; nil once it was taken away.
+	focused: string?,
+	-- The plugin's key-value store.
+	kv: { [string]: any },
 	renders: number,
 	-- The cx of pane 1, as `init` gets it, and the cx to hand to its `event` and `key`.
 	cx: any,
@@ -33,7 +41,7 @@ export type Harness = {
 
 local function nodes(): any
 	local ui: { [string]: any } = {}
-	for _, kind in { "text", "col", "row", "table", "card", "section", "md", "progress", "button" } do
+	for _, kind in { "text", "col", "row", "table", "card", "section", "md", "progress", "button", "badge", "kv" } do
 		ui[kind] = function(...: any): any
 			return { k = kind, a = { ... } }
 		end
@@ -68,6 +76,38 @@ function stub.text(node: any): string
 	return table.concat(out, "\n")
 end
 
+--- Every node in a view that `want` accepts, in drawing order. A node made by `ui.node` has its kind in `k`, its
+--- props in `p` and its children in `c`.
+function stub.all(node: any, want: (any) -> boolean): { any }
+	local out: { any } = {}
+	local function walk(n: any)
+		if type(n) ~= "table" then
+			return
+		end
+		if type(n.k) == "string" and want(n) then
+			table.insert(out, n)
+		end
+		for _, v in n do
+			walk(v)
+		end
+	end
+	walk(node)
+	return out
+end
+
+--- The nodes with a role, and the first node with a key.
+function stub.role(node: any, role: string): { any }
+	return stub.all(node, function(n)
+		return type(n.p) == "table" and n.p.role == role
+	end)
+end
+
+function stub.keyed(node: any, key: string): any
+	return stub.all(node, function(n)
+		return type(n.p) == "table" and n.p.key == key
+	end)[1]
+end
+
 --- The rows of the first table in a view: `{id, menu, text}` in drawing order.
 function stub.rows(node: any): { { id: string, menu: { string }, text: string } }
 	local found: { any }? = nil
@@ -100,6 +140,9 @@ function stub.host(root: string): Harness
 		procs = {},
 		toasts = {},
 		opened = {},
+		copied = {},
+		focused = nil,
+		kv = {},
 		renders = 0,
 		cx = nil,
 		sender = nil,
@@ -134,11 +177,20 @@ function stub.host(root: string): Harness
 			return nil
 		end,
 		json = {
+			null = NULL,
 			decode = function(text: string): any
 				return serde.decode("json", text)
 			end,
 			encode = function(value: any): string
 				return serde.encode("json", value)
+			end,
+		},
+		kv = {
+			get = function(key: string): any
+				return h.kv[key]
+			end,
+			set = function(key: string, value: any)
+				h.kv[key] = value
 			end,
 		},
 		fs = {
@@ -183,7 +235,16 @@ function stub.host(root: string): Harness
 			open = function(_self: any, target: string, opts: any)
 				table.insert(h.opened, { target = target, from = from, window = opts and opts.window })
 			end,
-			copy = function() end,
+			copy = function(_self: any, text: string)
+				table.insert(h.copied, text)
+			end,
+			frame = function(_self: any, ops: { any })
+				for _, op in ops do
+					if op[1] == "focus" then
+						h.focused = if op[2] == NULL then nil else op[2]
+					end
+				end
+			end,
 		}
 	end
 	h.cx = cx(1, "pane")

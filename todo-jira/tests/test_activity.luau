@@ -43,4 +43,9 @@ check.eq(activity.step({}, nil, 1), nil, "an empty list selects nothing")
 -- A write Jira never answered is flagged, and Undo stays on offer: it first checks whether the write arrived.
 local unanswered = entry("edit", "summary", { unconfirmed = true })
 check.eq(activity.state(unanswered), "unconfirmed: no reply from Jira", "the row says the reply never came")
+-- A write logged a moment ago is on its way, not lost: it says so, and Undo waits for its answer.
+local on_its_way = entry("move", "Done", { unconfirmed = true, sending = true })
+check.eq(activity.state(on_its_way), "being sent", "a write still on its way")
+check.eq(activity.undoable(on_its_way), false, "is not taken back before Jira answered")
+check.eq(activity.undoable(unanswered), true, "one that never got an answer is")
 check.eq(activity.undoable(unanswered), true, "and can still be taken back")
