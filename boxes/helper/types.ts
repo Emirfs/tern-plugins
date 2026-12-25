@@ -161,7 +161,7 @@ export type DeviceRequestMessage =
   | { type: "cam"; op: "info" }
   | { type: "ota_status" }
   | { type: "stm_bl"; op: "good" }
-  | { type: "stm_watch"; op: (typeof STM_WATCH_OPS)[number]; on?: boolean; board?: "lg" | "mhi" | "toshiba" | "rf" };
+  | { type: "stm_watch"; op: (typeof STM_WATCH_OPS)[number]; on?: boolean; board?: "lg" | "mhi" | "toshiba" | "rf" | "vmi" };
 
 /** What shows a finding is true: the unit's answer on the bus, a camera photo, the owner's word, or else. */
 export interface FindingEvidence {
@@ -377,7 +377,7 @@ const REQUESTS: Record<string, Rule> = {
   stm_watch: shape({
     op: [oneOf(STM_WATCH_OPS), "required"],
     on: flag,
-    board: oneOf(["lg", "mhi", "toshiba", "rf"]),
+    board: oneOf(["lg", "mhi", "toshiba", "rf", "vmi"]),
   }),
 };
 

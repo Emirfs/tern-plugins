@@ -812,7 +812,7 @@ export class DeviceManager {
         "A bootloader update needs the firmware signing key: the backup may have to be signed and put back.",
       );
     try {
-      if (params.kind === "stm") image = checkStmAppImage(image);
+      if (params.kind === "stm") image = checkStmAppImage(image, board.stmLimits);
     } catch (error) {
       throw new RequestError(errorText(error));
     }

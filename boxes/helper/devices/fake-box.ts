@@ -311,7 +311,7 @@ export class FakeFieldBox implements DeviceChannel {
 
   #stmWatch(m: Body): Body {
     if (m.op === "board") {
-      if (!["lg", "mhi", "toshiba", "rf"].includes(String(m.board)))
+      if (!["lg", "mhi", "toshiba", "rf", "vmi"].includes(String(m.board)))
         return { ok: false, error: "unknown_board" };
       this.stmBoard = String(m.board);
     } else if (m.op !== "status") return { ok: false, error: "unknown_op" };

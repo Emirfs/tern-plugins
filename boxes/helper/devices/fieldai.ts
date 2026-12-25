@@ -8,14 +8,20 @@
  * The board behind a field box: an STM32 bus adapter app, the RF dev board or the arm/camera box. The kind
  * names are the firmware's own (its `board` values and manifest targets), so they stay as the firmware has them.
  */
-export const BOARD_KINDS = ["lg", "mhi", "toshiba", "rf", "arm"] as const;
+export const BOARD_KINDS = ["lg", "mhi", "toshiba", "rf", "vmi", "arm"] as const;
 export type BoardKind = (typeof BOARD_KINDS)[number];
+
+/** What the STM bootloader accepts as an app: its size limit and the top of the chip's RAM (the first stack pointer). */
+export interface StmAppLimits {
+  appMax: number;
+  ramEnd: number;
+}
 
 export interface BoardProfile {
   kind: BoardKind;
   title: string;
-  /** The ESP firmware target its manifests name: the arm box runs another image. */
-  espTarget: "esp" | "esp-arm";
+  /** The ESP firmware target its manifests name: the arm box and the ESP32-C3 run other images. */
+  espTarget: "esp" | "esp-arm" | "esp-c3";
   /** The STM app's manifest target; none on the arm box (no STM32). */
   appTarget?: string;
   /** The STM bootloader's manifest target, on boards whose app can replace its bootloader. */
@@ -23,6 +29,8 @@ export interface BoardProfile {
   /** `STM STATUS` `device` of this board's app, and the flag it sets true while its outputs are safe. */
   stmDevice?: string;
   safeFlag?: string;
+  /** Set on boards whose STM32 is larger than the STM32F030C8 the others carry. */
+  stmLimits?: StmAppLimits;
 }
 
 export const BOARDS: Readonly<Record<BoardKind, BoardProfile>> = {
@@ -60,6 +68,15 @@ export const BOARDS: Readonly<Record<BoardKind, BoardProfile>> = {
     stmDevice: "field-ai-stm32",
     safeFlag: "rf_tx_off",
   },
+  vmi: {
+    kind: "vmi",
+    title: "VRF gateway (XYE)",
+    espTarget: "esp-c3",
+    appTarget: "stm-vmi",
+    stmDevice: "midea-vrf-stm32",
+    safeFlag: "init_ok",
+    stmLimits: { appMax: 0x20000, ramEnd: 0x20008000 },
+  },
   arm: { kind: "arm", title: "Arm and camera", espTarget: "esp-arm" },
 };
 
@@ -87,11 +104,12 @@ export interface CatalogCommand {
   summary: string;
   /** True when it only reads; everything else changes the board. */
   reads: boolean;
-  /** The boards whose firmware has it; every board with an STM32 when absent (ESP commands: all). */
+  /** The boards whose firmware has it; the bus and radio adapters when absent (ESP commands: all). */
   boards?: readonly BoardKind[];
 }
 
-const STM_BOARDS: readonly BoardKind[] = ["lg", "mhi", "toshiba", "rf"];
+const ADAPTERS: readonly BoardKind[] = ["lg", "mhi", "toshiba", "rf"];
+const STM_BOARDS: readonly BoardKind[] = [...ADAPTERS, "vmi"];
 const VRF: readonly BoardKind[] = ["mhi", "toshiba"];
 
 /** The commands of the device firmware (its ESP command allow-list and the STM apps' parsers). */
@@ -122,16 +140,26 @@ export const COMMANDS: readonly CatalogCommand[] = [
     reads: false,
     boards: BOARD_KINDS,
   },
-  { syntax: "STM STATUS", summary: "The STM32 app: version, bus and safety flags", reads: true },
-  { syntax: "STM PING <token>", summary: "Round trip through the STM32", reads: true },
+  {
+    syntax: "STM STATUS",
+    summary: "The STM32 app: version, bus and safety flags",
+    reads: true,
+    boards: STM_BOARDS,
+  },
+  { syntax: "STM PING <token>", summary: "Round trip through the STM32", reads: true, boards: STM_BOARDS },
   { syntax: "STM GPIO LIST", summary: "Every STM32 pin", reads: true, boards: VRF },
   { syntax: "STM GPIO PORT <A-F>", summary: "One STM32 port", reads: true, boards: VRF },
   { syntax: "STM GPIO READ <pin>", summary: "One STM32 pin, e.g. PA9", reads: true, boards: VRF },
   { syntax: "STM GPIO MODE <pin> <mode>", summary: "Set an STM32 pin's mode", reads: false, boards: VRF },
   { syntax: "STM GPIO WRITE <pin> <0|1>", summary: "Drive an STM32 pin", reads: false, boards: VRF },
-  { syntax: "STM OLED <row> <text>", summary: "Write one OLED row (0-7)", reads: false, boards: STM_BOARDS },
-  { syntax: "STM OLED CLEAR", summary: "Clear the OLED", reads: false, boards: STM_BOARDS },
-  { syntax: "STM BUS STATUS", summary: "Bus: armed, sends, line config, queue", reads: true },
+  { syntax: "STM OLED <row> <text>", summary: "Write one OLED row (0-7)", reads: false, boards: ADAPTERS },
+  { syntax: "STM OLED CLEAR", summary: "Clear the OLED", reads: false, boards: ADAPTERS },
+  {
+    syntax: "STM BUS STATUS",
+    summary: "Bus: armed, sends, line config, queue; the gateway's units",
+    reads: true,
+    boards: STM_BOARDS,
+  },
   { syntax: "STM BUS STATS", summary: "Bus receive counters and errors", reads: true, boards: VRF },
   { syntax: "STM BUS CFG", summary: "Bus line settings (baud, parity, framing)", reads: true, boards: VRF },
   { syntax: "STM BUS RXQ", summary: "Receive queue state", reads: true, boards: VRF },
@@ -139,7 +167,7 @@ export const COMMANDS: readonly CatalogCommand[] = [
     syntax: "STM BUS READ <seq>",
     summary: "Received frames from a sequence number",
     reads: true,
-    boards: VRF,
+    boards: [...VRF, "vmi"],
   },
   {
     syntax: "STM BUS PULL",
@@ -165,7 +193,12 @@ export const COMMANDS: readonly CatalogCommand[] = [
     reads: false,
     boards: ["mhi"],
   },
-  { syntax: "STM RF STATUS", summary: "Radio part, profile, frequency, TX count", reads: true },
+  {
+    syntax: "STM RF STATUS",
+    summary: "Radio part, profile, frequency, TX count",
+    reads: true,
+    boards: STM_BOARDS,
+  },
   { syntax: "STM RF RAW STATUS", summary: "Raw OOK capture state", reads: true },
   { syntax: "STM RF RAW READ <offset>", summary: "Edges of the last raw capture", reads: true },
   { syntax: "STM RF RX", summary: "Radio packet receive", reads: false, boards: ["rf"] },
@@ -200,7 +233,7 @@ export function commandsFor(board: BoardKind | undefined): CatalogCommand[] {
   return COMMANDS.filter((command) => {
     if (board === undefined) return true;
     if (board === "arm") return command.boards?.includes("arm") === true;
-    return (command.boards ?? STM_BOARDS).includes(board);
+    return (command.boards ?? ADAPTERS).includes(board);
   });
 }
 

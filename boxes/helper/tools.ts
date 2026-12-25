@@ -84,7 +84,7 @@ export interface DeviceListing {
   online: boolean;
   lastSeen?: string;
   firmware?: string;
-  /** lg, mhi, toshiba, rf or arm. */
+  /** lg, mhi, toshiba, rf, vmi or arm. */
   board?: string;
 }
 
@@ -452,7 +452,7 @@ export function deviceTools(access: DeviceAccess & DeviceHomeAccess): DeviceTool
       name: "device_watch",
       description:
         "The box's own watch over its STM32 and its fault codes (ESP 0.7.0+). op status (only reads): the ESP's view of the STM (board, alive, app version, uptime, reset cause, bootloader state, its stored last good app) and the active faults, each with what it means and where to look. " +
-        "board {board: lg|mhi|toshiba|rf} tells the box which STM board it carries (STM updates are locked to it; the Boxes helper sets it by itself from the device's board kind); watch {on} and auto {on} turn the watch and its automatic restore on or off (off only for lab work on the STM's UART); restore puts the ESP's last good STM app back now (30-70 s). " +
+        "board {board: lg|mhi|toshiba|rf|vmi} tells the box which STM board it carries (STM updates are locked to it; the Boxes helper sets it by itself from the device's board kind); watch {on} and auto {on} turn the watch and its automatic restore on or off (off only for lab work on the STM's UART); restore puts the ESP's last good STM app back now (30-70 s). " +
         `Fault codes: ${Object.entries(FAULTS)
           .map(([code, f]) => `${code} ${f.title}`)
           .join("; ")}.`,
@@ -462,7 +462,7 @@ export function deviceTools(access: DeviceAccess & DeviceHomeAccess): DeviceTool
           device: deviceParameter,
           op: { type: "string", enum: [...STM_WATCH_OPS] },
           on: { type: "boolean", description: "For watch and auto." },
-          board: { type: "string", enum: ["lg", "mhi", "toshiba", "rf"], description: "For board." },
+          board: { type: "string", enum: ["lg", "mhi", "toshiba", "rf", "vmi"], description: "For board." },
         },
         required: ["op"],
         additionalProperties: false,
@@ -480,8 +480,8 @@ export function deviceTools(access: DeviceAccess & DeviceHomeAccess): DeviceTool
       }
       if (op === "board") {
         const board = optionalString(args, "board");
-        if (!board || !["lg", "mhi", "toshiba", "rf"].includes(board))
-          throw new ToolError("board needs board: lg, mhi, toshiba or rf.");
+        if (!board || !["lg", "mhi", "toshiba", "rf", "vmi"].includes(board))
+          throw new ToolError("board needs board: lg, mhi, toshiba, rf or vmi.");
         message.board = board;
       }
       return {

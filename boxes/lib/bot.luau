@@ -71,6 +71,7 @@ local BOARD_NAMES: { [string]: string } = {
 	mhi = "VRF bus adapter A",
 	toshiba = "VRF bus adapter B",
 	rf = "RF board",
+	vmi = "VRF gateway (XYE)",
 	arm = "Arm and camera",
 }
 

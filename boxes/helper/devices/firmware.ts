@@ -109,9 +109,10 @@ export function crc32(data: Uint8Array): number {
 
 export const crcHex = (data: Uint8Array) => crc32(data).toString(16).padStart(8, "0");
 
-/** Flash layout of the field-box STM32F030 bootloader. */
+/** Flash layout of the field-box STM32F030 bootloader; the app limits are the STM32F030C8's. */
 export const STM_APP_BASE = 0x08002000;
 export const STM_APP_MAX = 0xd000;
+export const STM_RAM_END = 0x20002000;
 export const STM_BOOT_SIZE = 0x2000;
 
 function evenPadded(image: Uint8Array): Uint8Array {
@@ -128,12 +129,15 @@ function vectors(image: Uint8Array): { sp: number; reset: number } {
 }
 
 /** An STM app image as the bootloader accepts it (`check_app_image`): even size, SP in RAM, reset in the app. */
-export function checkStmAppImage(image: Uint8Array): Uint8Array {
+export function checkStmAppImage(
+  image: Uint8Array,
+  limits: { appMax: number; ramEnd: number } = { appMax: STM_APP_MAX, ramEnd: STM_RAM_END },
+): Uint8Array {
   const padded = evenPadded(image);
-  if (padded.length < 8 || padded.length > STM_APP_MAX)
-    throw new FirmwareError(`An STM app is 8-${STM_APP_MAX} bytes; this one has ${padded.length}.`);
+  if (padded.length < 8 || padded.length > limits.appMax)
+    throw new FirmwareError(`An STM app is 8-${limits.appMax} bytes; this one has ${padded.length}.`);
   const { sp, reset } = vectors(padded);
-  if (sp < 0x20000200 || sp > 0x20002000 || sp % 4 !== 0)
+  if (sp < 0x20000200 || sp > limits.ramEnd || sp % 4 !== 0)
     throw new FirmwareError(`Bad initial stack pointer 0x${sp.toString(16)}: not linked for the bootloader?`);
   if ((reset & 1) === 0 || reset < STM_APP_BASE + 8 || reset >= STM_APP_BASE + padded.length)
     throw new FirmwareError(`Bad reset vector 0x${reset.toString(16)}: link the app at 0x08002000.`);
@@ -146,7 +150,7 @@ export function checkStmBootImage(image: Uint8Array): Uint8Array {
   if (padded.length < 8 || padded.length > STM_BOOT_SIZE)
     throw new FirmwareError(`A bootloader is 8-${STM_BOOT_SIZE} bytes; this one has ${padded.length}.`);
   const { sp, reset } = vectors(padded);
-  if (sp < 0x20000200 || sp > 0x20002000 || sp % 4 !== 0)
+  if (sp < 0x20000200 || sp > STM_RAM_END || sp % 4 !== 0)
     throw new FirmwareError(`Bad initial stack pointer 0x${sp.toString(16)}.`);
   if ((reset & 1) === 0 || reset < 0x08000008 || reset >= 0x08000000 + padded.length)
     throw new FirmwareError(`Bad reset vector 0x${reset.toString(16)}: link the bootloader at 0x08000000.`);

@@ -110,7 +110,7 @@ test("a typed request is checked before it is sent: known fields kept, others dr
     "message.lines[1]: must be text; message.start: must be at most 7",
   );
   expect(() => requestMessage({ type: "stm_watch", op: "board", board: "arm" })).toThrow(
-    "message.board: must be one of lg, mhi, toshiba, rf",
+    "message.board: must be one of lg, mhi, toshiba, rf, vmi",
   );
   expect(() => requestMessage({ type: "label", op: "log", limit: 9 })).toThrow("message.limit: must be at most 5");
 });

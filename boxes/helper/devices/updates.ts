@@ -303,8 +303,8 @@ export interface StmImage {
   manifest: FirmwareManifest;
 }
 
-async function installStmApp(flow: Flow, release: StmImage, patienceMs: number) {
-  const image = checkStmAppImage(release.image);
+async function installStmApp(flow: Flow, board: BoardProfile, release: StmImage, patienceMs: number) {
+  const image = checkStmAppImage(release.image, board.stmLimits);
   if (release.manifest.size !== image.length)
     throw new UpdateError("unlock", "The manifest must describe the even-padded image.");
   flow.step({ stage: "enter" });
@@ -329,7 +329,7 @@ async function installStmApp(flow: Flow, release: StmImage, patienceMs: number) 
 
 async function pushStmOnce(flow: Flow, board: BoardProfile, release: StmImage, patienceMs: number) {
   const version = release.manifest.version;
-  await installStmApp(flow, release, patienceMs);
+  await installStmApp(flow, board, release, patienceMs);
   flow.step({ stage: "health", note: version });
   await stmHealth(flow, board, version, flow.timing.healthTimeoutMs);
   flow.step({ stage: "confirm" });

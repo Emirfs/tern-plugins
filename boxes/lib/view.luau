@@ -48,7 +48,7 @@ export type Fact = { string }
 export type Status = { text: string, tone: string? }
 export type Part = { text: string, tone: string }
 
-View.BOARDS = { "lg", "mhi", "toshiba", "rf", "arm" }
+View.BOARDS = { "lg", "mhi", "toshiba", "rf", "vmi", "arm" }
 
 -- The OLED: 8 rows of 21 ASCII characters; rows 0-1 are the board's own header.
 View.DISPLAY_FIRST_ROW = 2
@@ -383,6 +383,7 @@ View.BOARD_NAMES = {
 	mhi = "VRF bus adapter A",
 	toshiba = "VRF bus adapter B",
 	rf = "RF board",
+	vmi = "VRF gateway (XYE)",
 	arm = "Arm and camera",
 } :: { [string]: string }
 
