@@ -34,6 +34,11 @@ local WAKE_CHARS = 16000
 local LOG_BYTES = 4 * 1024 * 1024
 -- What a bot says to the owner in one go, and the last words kept of a turn.
 local SAID_CHARS = 12000
+-- How much of an omp session file is read, how much of its end is looked at for the answer a turn ended with,
+-- and how many polls that answer may be late.
+local SESSION_BYTES = 256 * 1024 * 1024
+local ANSWER_TAIL = 1024 * 1024
+local ANSWER_POLLS = 3
 -- A file that does not read as JSON may still be on its way: it gets this long before it is called broken.
 local WAKE_SETTLE_S = 4
 -- An answer to a tool's request nobody fetched is removed after this long.
@@ -787,14 +792,8 @@ local function delivered(handle: string, out: Crew.Delivery, outcome: Crew.Outco
 			act_add(handle, "wake", "A routine started it." .. started, words, t)
 		elseif wake.trigger == "message" then
 			local from = string.match(wake.text, "^%[Message from ([^%]]+)%]")
-			local said = string.gsub(wake.text, "^%[[^%]]*%]%s*", "")
-			chat_add(handle, {
-				at = t,
-				kind = "wake",
-				trigger = "message",
-				from = from,
-				text = `{from or "Another program"} wrote: {Text.clip(said, 240)}`,
-			})
+			local said = Text.from_talk((string.gsub(wake.text, "^%[[^%]]*%]%s*", "")))
+			chat_add(handle, { at = t, kind = "wake", trigger = "message", from = from, text = Text.cut(said, SAID_CHARS) })
 			act_add(handle, "wake", `A message from {from or "another program"}.{started}`, Text.clip(said, 240), t)
 		else
 			local said = string.gsub(wake.text, "^%[[^%]]*%]%s*", "")
@@ -1194,16 +1193,32 @@ local function prepare(job: Crew.Job)
 	job.start = { cwd = bot.cwd, command = command, prompt = prompt }
 end
 
+-- Turns whose answer is not in the session file yet.
+local late: { { ended: Crew.TurnEnd, at: number, polls: number } } = {}
+
 -- A bot's turn ended. Its last words go into the conversation when it told the owner nothing in that turn:
--- that is what makes a conversation work with an agent that never calls `tell`.
-local function turn_ended(ended: Crew.TurnEnd, t: number)
+-- that is what makes a conversation work with an agent that never calls `tell`. omp's session file has them
+-- whole; its pane is still drawing them when the turn ends, so the pane's words count only without that file.
+local function turn_ended(ended: Crew.TurnEnd, t: number, polls: number)
 	local handle = ended.handle
 	local took = Text.span(t - ended.turn.at)
 	if ended.kind == "gone" then
 		act_add(handle, "stopped", `Its agent went away {took} into its turn`, nil, t)
 		return
 	end
-	local words = if ended.last then trim(ended.last) else ""
+	local session = Crew.of(state, handle).session
+	local answer: string? = nil
+	if session then
+		local ok, text = pcall(tern.fs.read, session, SESSION_BYTES)
+		if ok then
+			answer = Text.final_answer(string.sub(text, -ANSWER_TAIL), tern.json.decode)
+			if not answer and polls < ANSWER_POLLS then
+				table.insert(late, { ended = ended, at = t, polls = polls + 1 })
+				return
+			end
+		end
+	end
+	local words = answer or Text.last_words(ended.last or "")
 	if words ~= "" and not ended.turn.told then
 		chat_add(handle, { at = t, kind = "bot", via = "turn", text = Text.cut(words, SAID_CHARS) })
 	end
@@ -1249,8 +1264,13 @@ local function poll(data: any, t: number): any
 		end
 	end
 	local window = if type(data.window) == "string" then data.window else ""
+	local again = late
+	late = {}
+	for _, turn in again do
+		turn_ended(turn.ended, turn.at, turn.polls)
+	end
 	for _, ended in Crew.observe(state, window, agents, alive_panes(), t) do
-		turn_ended(ended, t)
+		turn_ended(ended, t, 0)
 	end
 	Crew.expire(state, t)
 	-- One at a time: the window asks again as soon as it has answered for this one.
@@ -1268,9 +1288,16 @@ local function poll(data: any, t: number): any
 			table.insert(follow, { pane = bs.pane, tail = shown[handle] == true and bs.turn ~= nil })
 		end
 	end
+	-- The panes that show one bot alone, so the window knows which one a link or a command means.
+	local alone = {}
+	for id, pane in panes do
+		if pane.alone then
+			table.insert(alone, { pane = id, handle = selected_of(pane) })
+		end
+	end
 	-- On disk before the answer leaves: a reload must not hand the same wake out again.
 	commit()
-	return { jobs = tern.json.array(jobs), line = summary(t), follow = tern.json.array(follow) }
+	return { jobs = tern.json.array(jobs), line = summary(t), follow = tern.json.array(follow), alone = tern.json.array(alone) }
 end
 
 -- A check that outlived the VM that started it (a reload) answers here.
@@ -1692,6 +1719,10 @@ local function act(name: string, handle: string, pane: Pane, cx: BlockCx)
 		end
 	elseif name == "open-folder" then
 		cx:open(expand(bot.cwd))
+	elseif name == "beside" then
+		cx:open("tern-bots:beside/" .. handle)
+	elseif name == "show-all" then
+		pane.alone = nil
 	elseif name == "go-to-pane" then
 		if bs.pane then
 			cx:open(string.format("tern-bots:pane/%d", bs.pane))
@@ -1959,6 +1990,7 @@ local function on_key(pane: Pane, key: Key, cx: BlockCx): boolean
 		g = "go-to-pane",
 		f = "open-folder",
 		e = "open-definition",
+		v = "beside",
 	}
 	local todo: string? = nil
 	if tab == "chat" then
@@ -2035,7 +2067,7 @@ local function on_event(pane: Pane, ev: UiEvent, cx: BlockCx)
 			else nil
 		if form and field then
 			Form.focus_on(form, field)
-		elseif node == "dock.composer" and handle and bots[handle] and not form then
+		elseif node == Page.COMPOSER_ID and handle and bots[handle] and not form then
 			pane.focus = "composer"
 			if not pane.drafts[handle] then
 				pane.drafts[handle] = Edit.new("", true)
@@ -2083,6 +2115,10 @@ local function on_event(pane: Pane, ev: UiEvent, cx: BlockCx)
 		end
 		return
 	elseif ev.ev == "change" then
+		if node == Page.PICK_ID and type(ev.value) == "string" and sources[ev.value] then
+			select_bot(pane, ev.value)
+			return
+		end
 		local flag = string.match(node, "^" .. string.gsub(SETUP_PREFIX, "%.", "%%.") .. "(%a+)%.switch$")
 		if handle and (flag == "enabled" or flag == "paused") then
 			local why = set_field(handle, flag, ev.value == true)
@@ -2170,6 +2206,7 @@ tern.block.define("crew", {
 
 	init = function(cx: BlockCx, args: { string }, saved: any): Pane
 		local pane: Pane = { cx = cx, selected = nil, tab = "chat", focus = nil, drafts = {}, picked = {}, to_end = true }
+		-- `args` arrive again on every restart: what the pane showed since then wins over the bot they name.
 		if type(saved) == "table" then
 			if type(saved.selected) == "string" then
 				pane.selected = saved.selected
@@ -2177,13 +2214,15 @@ tern.block.define("crew", {
 			if type(saved.tab) == "string" and table.find(Page.TABS, saved.tab) then
 				pane.tab = saved.tab
 			end
-		end
-		if args[1] == "new" then
+			pane.alone = if saved.alone == true then true else nil
+		elseif args[1] == "new" then
 			pane.form = bot_form("assistant", cx.cwd)
-		elseif args[1] == "bot" and type(args[2]) == "string" and sources[args[2]] ~= nil then
-			-- Opened for one bot (a `tern-bots:bot/<handle>/<view>` link): that bot, on that view.
+		elseif (args[1] == "bot" or args[1] == "only") and type(args[2]) == "string" and sources[args[2]] ~= nil then
+			-- Opened for one bot, on one view (a `tern-bots:bot/<handle>/<view>` link); `only`: that bot alone,
+			-- beside the other panes (`tern-bots:beside/<handle>`).
 			pane.selected = args[2]
 			pane.tab = if args[3] and table.find(Page.TABS, args[3]) then args[3] else "chat"
+			pane.alone = if args[1] == "only" then true else nil
 		end
 		panes[cx.pane] = pane
 		read_notes()
@@ -2230,7 +2269,7 @@ tern.block.define("crew", {
 	end,
 
 	save = function(pane: Pane): any
-		return { selected = pane.selected, tab = pane.tab }
+		return { selected = pane.selected, tab = pane.tab, alone = pane.alone }
 	end,
 })
 

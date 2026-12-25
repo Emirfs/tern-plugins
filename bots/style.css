@@ -1,0 +1,81 @@
+/* The pane's quiet look: the bots on a faint plate of their own, soft corners, no coloured rings, and the
+   conversation in larger, looser text. Tern's kinds draw everything; colours are the theme's tokens. The
+   Boxes pane has the same rules in its own sheet. */
+
+/* The Chat view grows from nothing into what the pane has left, not from the conversation's own height: the
+   conversation scrolls inside it and the message box stands at the bottom. In a pane shorter than this the view
+   keeps its height and the page scrolls. */
+.sf-main[data-surface='plugin.bots.crew'] [data-role='bots.fill'] {
+	height: 0;
+	min-height: calc(24 * var(--sf-lh));
+}
+
+.sf-main[data-surface='plugin.bots.crew'] [data-role='bots.log'] {
+	height: 0;
+}
+
+.sf-main[data-surface='plugin.bots.crew'] [data-role='bots.side'] {
+	border-radius: 14px;
+	background: var(--fill-1);
+}
+
+.sf-main[data-surface='plugin.bots.crew'] [data-role='bots.side'] > .sf-scroll-view {
+	padding: 8px;
+}
+
+/* The plate of a picked row is drawn past the node's edge, over its neighbours: the rows have padding instead. */
+.sf-main[data-surface='plugin.bots.crew'] [data-role='bots.lesson'],
+.sf-main[data-surface='plugin.bots.crew'] [data-role='bots.bot'] {
+	padding: 7px 10px;
+	border-radius: 10px;
+	box-shadow: none;
+}
+
+.sf-main[data-surface='plugin.bots.crew'] [data-role='bots.chip'] {
+	padding: 4px 10px 4px 5px;
+	border-radius: 10px;
+	box-shadow: none;
+}
+
+.sf-main[data-surface='plugin.bots.crew'] [data-role='bots.needs'] > .sf-text {
+	padding: 0 10px;
+}
+
+.sf-main[data-surface='plugin.bots.crew'] [data-role='bots.need'] {
+	padding: 8px 10px;
+	border-radius: 10px;
+	background: var(--fill-1);
+}
+
+.sf-region[data-surface='plugin.bots.crew'] .sf-card {
+	border-radius: 14px;
+	background: var(--fill-1);
+	box-shadow: none;
+}
+
+/* The conversation and the box it is written in. */
+.sf-main[data-surface='plugin.bots.crew'] [data-role='bots.log'] .sf-message {
+	--msg-bubble: var(--accent-tint);
+	--msg-other: var(--fill-1);
+}
+
+/* A line no longer than the eye finds the next one from. */
+.sf-main[data-surface='plugin.bots.crew'] [data-role='bots.log'] .sf-message > .sf-msg-body {
+	max-width: min(100%, 760px);
+	padding: 10px 16px;
+	font-size: 14px;
+	line-height: 1.65;
+}
+
+.sf-main[data-surface='plugin.bots.crew'] [data-id='main.body.detail.composer'] {
+	padding: 9px 9px 9px 14px;
+	border-radius: 14px;
+	background: var(--fill-1);
+	font-size: 14px;
+	line-height: 1.6;
+}
+
+.sf-main[data-surface='plugin.bots.crew'] [data-id='main.body.detail.composer'].focused {
+	background: var(--fill-1);
+	box-shadow: inset 0 0 0 1px var(--accent-border);
+}

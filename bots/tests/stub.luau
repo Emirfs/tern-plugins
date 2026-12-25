@@ -74,7 +74,9 @@ export type Window = {
 	sent_to: { any },
 	-- The panes of the session as `cx.session:panes()` lists them, and every block `cx:new_block` opened.
 	block_panes: { { pane: number, block: string?, parked: boolean? } },
-	new_blocks: { { kind: string, args: { string }?, pane: number } },
+	new_blocks: { { kind: string, args: { string }?, pane: number, opts: any } },
+	-- The tabs `cx.layout:even` was asked for.
+	evened: { number },
 	-- A click on a link: what the half's `tern.route.link` handler decided.
 	link: (url: string) -> any,
 	cx: any,
@@ -424,6 +426,7 @@ function stub.window(root: string, world: World, key: string, host: () -> Host):
 		sent_to = {},
 		block_panes = {},
 		new_blocks = {},
+		evened = {},
 		link = function(): any
 			return nil
 		end,
@@ -549,10 +552,10 @@ function stub.window(root: string, world: World, key: string, host: () -> Host):
 			w.shown = id
 		end,
 	}
-	cx.new_block = function(_self: any, kind: string, args: { string }?, _where: string?): number?
+	cx.new_block = function(_self: any, kind: string, args: { string }?, _where: string?, opts: any): number?
 		world.next_pane += 1
 		local pane = world.next_pane
-		table.insert(w.new_blocks, { kind = kind, args = args, pane = pane })
+		table.insert(w.new_blocks, { kind = kind, args = args, pane = pane, opts = opts })
 		table.insert(w.block_panes, { pane = pane, block = kind })
 		w.focus = pane
 		return pane
@@ -567,6 +570,14 @@ function stub.window(root: string, world: World, key: string, host: () -> Host):
 		tab_of = function(_self: any, pane: number): number
 			return pane + 1000
 		end,
+		-- Every block pane in one row, in the order they opened.
+		layout = function(_self: any, tab: number): any
+			local root: any = nil
+			for _, pane in w.block_panes do
+				root = if root then { split = "right", root, { pane = pane.pane } } else { pane = pane.pane }
+			end
+			return if root then { tab = tab, root = root } else nil
+		end,
 		pane = function(_self: any, pane: number): any
 			return if (world.panes[pane] or pane == 1) and not w.blind[pane] then { pane = pane, title = "" } else nil
 		end,
@@ -577,6 +588,9 @@ function stub.window(root: string, world: World, key: string, host: () -> Host):
 		end,
 		focus = function(_self: any, pane: number)
 			w.focus = pane
+		end,
+		even = function(_self: any, tab: number)
+			table.insert(w.evened, tab)
 		end,
 	}
 	w.cx = cx

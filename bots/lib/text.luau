@@ -219,6 +219,54 @@ function Text.launch(
 	return command .. " --append-system-prompt " .. path_word(brief_path), text
 end
 
+--- The answer an omp session ends with, from the last part of its file: the text of the message that ended the
+--- turn, "" when that message says nothing. nil while the file does not end with one.
+function Text.final_answer(tail: string, decode: (string) -> any): string?
+	local lines = string.split(tail, "\n")
+	for i = #lines, 1, -1 do
+		if string.find(lines[i], '"type":"message"', 1, true) then
+			local ok, entry = pcall(decode, lines[i])
+			local message = if ok and type(entry) == "table" then entry.message else nil
+			if type(message) == "table" then
+				if message.role ~= "assistant" or message.stopReason == "toolUse" then
+					return nil
+				end
+				local said: { string } = {}
+				for _, part in if type(message.content) == "table" then message.content else {} do
+					if type(part) == "table" and part.type == "text" and type(part.text) == "string" then
+						table.insert(said, part.text)
+					end
+				end
+				return string.match(table.concat(said, "\n\n"), "^%s*(.-)%s*$")
+			end
+		end
+	end
+	return nil
+end
+
+--- An agent's last words as its pane shows them, without what the pane adds: the line that sums up the turn,
+--- and thoughts, which are no answer.
+function Text.last_words(shown: string): string
+	local words = string.match(shown, "^%s*(.-)%s*$") or ""
+	if string.match(words, "^Thinking…") then
+		return ""
+	end
+	return (string.gsub(words, "%s*\n·\n[^\n]* this turn$", ""))
+end
+
+--- What another agent wrote, without the lines Talk puts around it for the agent that reads it.
+function Text.from_talk(text: string): string
+	local said = string.match(text, "^%[talk%][^\n]*\n[^\n]- says[^\n:]*: (.*)$")
+	return said or text
+end
+
+--- A routine's sentence for the conversation: a check says how often it looks, not its command line.
+function Text.plain_routine(sentence: string): string
+	return (string.gsub(sentence, "^When `.-` reports something %(looked at (every [^%)]+)%)", function(every: string): string
+		return string.upper(string.sub(every, 1, 1)) .. string.sub(every, 2) .. ", when its check finds something"
+	end))
+end
+
 --- How far away `at` is from `now` (epoch seconds), in a few characters.
 function Text.span(seconds: number): string
 	seconds = math.abs(seconds)

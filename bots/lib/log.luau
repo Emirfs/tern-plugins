@@ -10,7 +10,8 @@
 --            last words of a turn in which it told nothing)
 --   ask      the bot asked                                 text, id, choices?
 --   answer   the owner answered                            text, ask (the question's id)
---   wake     a routine or another agent woke it            text, trigger (check, schedule, message), from?
+--   wake     a routine or another agent woke it: the       text, trigger (check, schedule, message), from?
+--            routine's sentence, or what the agent wrote
 --   routine  a routine was made, changed, paused or        text (its sentence), op, by (bot or owner)
 --            stopped
 --

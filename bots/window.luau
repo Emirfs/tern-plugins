@@ -1,8 +1,8 @@
 --!strict
 -- Window half: asks the host half for wakes and hands each one to its bot's agent (the only place that can:
 -- agents are reached through a window), and tells it what the bots' agents say and do. Plus the commands, the
--- status segment, the links (`tern-bots:pane/<id>`, `tern-bots:stop/<id>`, `tern-bots:bot/<handle>/<view>`) and Carly's
--- `bots()` and `wake(handle, text)`.
+-- status segment, the links (`tern-bots:pane/<id>`, `tern-bots:stop/<id>`, `tern-bots:bot/<handle>/<view>`,
+-- `tern-bots:beside/<handle>`) and Carly's `bots()` and `wake(handle, text)`.
 --
 -- Nothing is kept here: which wakes wait, which are out and what became of them is the host half's, in
 -- `state.json`. For each wake it takes, this half writes what it did to `taken/<id>.json` in the same call
@@ -42,6 +42,8 @@ local STEPS_SHOWN = 5
 local line = ""
 -- The bots' panes, as the host last named them: `true` for one whose agent's steps a pane shows.
 local follow: { [number]: boolean } = {}
+-- The Bots panes that show one bot alone, by pane: its handle.
+local alone: { [number]: string } = {}
 -- When the last poll left, while its answer is still out.
 local asked_at: number? = nil
 
@@ -241,6 +243,12 @@ local function poll(cx: WindowCx)
 				follow[entry.pane] = entry.tail == true
 			end
 		end
+		alone = {}
+		for _, entry in if type(answer.alone) == "table" then answer.alone else {} do
+			if type(entry) == "table" and type(entry.pane) == "number" and type(entry.handle) == "string" then
+				alone[entry.pane] = entry.handle
+			end
+		end
 		local answered = false
 		for _, job in if type(answer.jobs) == "table" then answer.jobs else {} do
 			local outcome = deliver(fresh, job)
@@ -311,21 +319,77 @@ local function report(cx: WindowCx, what: string, answer: any, err: string?): bo
 	return true
 end
 
--- The pane of this session that shows the Bots block, if one does.
-local function bots_pane(cx: WindowCx): number?
+-- The pane of this session that shows the Bots block, if one does: the one that shows `handle` alone, else the
+-- one with every bot. A pane that shows another bot alone is left to it.
+local function bots_pane(cx: WindowCx, handle: string?): number?
+	local all: number? = nil
 	for _, pane in cx.session:panes() do
 		if pane.block == KIND and not pane.parked then
-			return pane.pane
+			local only = alone[pane.pane]
+			if only == nil then
+				all = all or pane.pane
+			elseif only == handle then
+				return pane.pane
+			end
 		end
 	end
-	return nil
+	return all
+end
+
+-- Adds the panes of a tab's split tree to `out`, left to right.
+local function leaves(tree: any, out: { number })
+	if tree.split then
+		leaves(tree[1], out)
+		leaves(tree[2], out)
+	elseif tree.pane then
+		table.insert(out, tree.pane)
+	end
+end
+
+-- `tern-bots:beside/<handle>`: that bot alone in a pane of its own, right of the last bot or box in the tab. A
+-- tab that holds nothing else shares its width evenly; any other keeps the widths the owner gave it.
+local function open_beside(cx: WindowCx, handle: string)
+	local kinds: { [number]: string } = {}
+	for _, pane in cx.session:panes() do
+		if pane.block and not pane.parked then
+			kinds[pane.pane] = pane.block
+			if pane.block == KIND and alone[pane.pane] == handle then
+				cx.layout:focus(pane.pane)
+				return
+			end
+		end
+	end
+	local focused = cx.session:focused()
+	local tab = focused and cx.session:tab_of(focused)
+	local layout = tab and cx.session:layout(tab)
+	local tiled: { number } = {}
+	if layout then
+		leaves(layout.root, tiled)
+	end
+	local last, others = focused, false
+	for _, pane in tiled do
+		if kinds[pane] == KIND or kinds[pane] == "boxes.panel" then
+			last = pane
+		else
+			others = true
+		end
+	end
+	local opened = cx:new_block(KIND, { "only", handle }, "beside", { target = last, dir = "right" })
+	if opened == nil then
+		cx:toast("error", "Bots could not open", "Its host half is not loaded: see Preferences › Plugins.")
+		return
+	end
+	alone[opened] = handle
+	if tab and not others then
+		cx.layout:even(tab)
+	end
 end
 
 -- `tern-bots:bot/<handle>` and `tern-bots:bot/<handle>/<view>`, from any plugin's pane: the Bots pane with
 -- that bot picked, on that view. The host half says whether there is such a bot and such a view, and tells
 -- the pane that is open; with none open, one opens for that bot.
 local function show_bot(cx: WindowCx, handle: string, view: string?)
-	local there = bots_pane(cx)
+	local there = bots_pane(cx, handle)
 	send(cx, { op = "show", handle = handle, view = view, pane = there }, function(answer, err, fresh)
 		local problem = problem_of(answer, err)
 		if problem then
@@ -343,6 +407,11 @@ tern.route.link(function(link: LinkRequest, cx: WindowCx): RouteDecision?
 	if shown then
 		local handle, view = string.match(shown, "^([^/]*)/?(.*)$")
 		show_bot(cx, handle or "", if view and view ~= "" then view else nil)
+		return { handled = true }
+	end
+	local beside = string.match(link.url, "^tern%-bots:beside/([%w%-]+)$")
+	if beside then
+		open_beside(cx, beside)
 		return { handled = true }
 	end
 	local working = tonumber(string.match(link.url, "^tern%-bots:stop/(%d+)$"))

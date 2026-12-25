@@ -18,21 +18,29 @@ starts by itself is a list of routines you can read as sentences.
 The head row says how many bots work and how many wait on you, and holds **Pause everything** and **New
 bot**. Under it:
 
-**Needs you** appears only when something does: a question a bot asked (answer with one of its choices right
-there, or write the answer), an agent that waits for input in its pane, a bot whose agent could not be
-started, a check that is failing. Each card has the one action that settles it.
-
 **The bots** are a list on the left of a wide pane and a strip above the bot in a narrow one (under 170
-columns): a face, the name, the state in words (`Working`, `Waiting on you`, `Idle`, `Paused`, `Off`,
-`Needs fixing`), and in the list the last thing said.
+columns): a face with a dot in the state's colour, the name, the state in words (`Working`, `Waiting on you`,
+`Idle`, `Paused`, `Off`, `Needs fixing`), and in the list its role, or without one the last thing said.
 
-**The picked bot** has its name, state, what comes next, and **Stop** (while it works), **Wake now** and
-**Pause**; the `…` menu holds the rest (run its checks now, open its pane, its folder, its definition, turn
-it off, delete it). Six views:
+**Needs you**, under the list (under the strip in a narrow pane), appears only when something does: a question
+a bot asked, an agent that waits for input in its pane, a bot whose agent could not be started, a check that is
+failing. Each entry has the one action that settles it; **Answer** opens the bot's conversation, where the
+question has its choices and the message box takes an answer of your own.
+
+**The picked bot** has its name, state, what comes next, and **Stop** (while it works), **Wake now**,
+**Pause** and **Open beside**; the `…` menu holds the rest (run its checks now, open its pane, its folder, its
+definition, turn it off, delete it).
+
+**Two or three bots at once**: **Open beside** (`v`, or a right-click on a bot in the list) opens the picked bot
+alone in a pane of its own, right of the others; pick the next one and press `v` again. A tab that holds only
+bots and boxes shares its width evenly. Such a pane has no list: a select in its head picks another bot, and its
+`…` menu has **Show every bot here**.
+
+Six views:
 
 | View | Shows |
 | --- | --- |
-| **Chat** | The kept conversation, oldest at the top: what you wrote, what the bot told you, its questions with their choices, a marker where a routine or another agent woke it. While it works, the steps of its agent. The message box is at the bottom of the pane; a new bot's empty conversation offers three things to ask. Writing while a question is open answers that question |
+| **Chat** | The kept conversation, oldest at the top: what you wrote, what the bot told you, its questions with their choices, what other bots wrote to it under their own names, a rule for each day. A message that a routine brought says so beside its time, with the routine on its tooltip. While it works, the steps of its agent. The message box is under the conversation; a new bot's empty conversation offers three things to ask. Writing while a question is open answers that question |
 | **Routines** | What the bot starts by itself, one sentence each ("Weekdays at 09:00: Write the morning brief."), with when it comes next, when it last ran and how that ended. The picked routine shows its four parts (What, Starts, Does, Until) and its last output or failure, with **Run now**, **Pause**, **Change…** and **Remove** |
 | **Memory** | The lessons you taught it, newest first; add one, remove one |
 | **Skills** | Its recipes: when to use each, how often it was used and worked; Enter opens one as a document |
@@ -57,6 +65,7 @@ Keys (the row at the bottom of the pane always shows the ones that work now):
 | `o` | Turn it on or off |
 | `c` | Run its checks now |
 | `g`, `f`, `e` | Go to its pane, open its folder, open its definition |
+| `v` | Open the bot alone in a pane beside this one |
 | `n` | New bot |
 | `a`, `x` | Routines and Memory: add one, remove the picked one (a routine asks first) |
 | `r`, `Space` | Routines: run the picked one now, pause or resume it |
@@ -240,13 +249,13 @@ agent's transcript: it holds what the two of you said to each other, and survive
 
 - What you write in the pane is added to it and wakes the bot as `[Message from the owner] …`.
 - The bot answers with its `tell` tool. An agent that ends a turn without calling `tell` still answers: the
-  last message of that turn is taken as what it said (read from the agent by the window that shows the
-  pane, so it needs a Tern window that shows the Bots pane or the bot's pane).
+  last message of that turn is taken as what it said. omp's is read from its session file, whole and without
+  its thoughts; another agent's from its pane (a Tern window has to show the Bots pane or the bot's pane).
 - The bot asks with its `ask` tool, with up to nine choices, and ends its turn. The question waits under
   Needs you and in the conversation. Your answer (a choice, or what you write while the question is open)
   wakes it with `[Answer from the owner] You asked: … The owner answers: …`.
-- A wake from a routine or from another agent leaves a marker in the conversation, and a routine that was
-  made, changed, paused or stopped a line saying by whom.
+- A wake from a routine leaves an entry in the conversation, one from another agent that agent's message, and a
+  routine that was made, changed, paused or stopped a line saying by whom.
 
 An entry is `{"at": <epoch seconds>, "kind": …, "text": …}` with `kind` one of `owner`, `bot` (`via`:
 `tell` or `turn`), `ask` (`id`, `choices`), `answer` (`ask`: the question's id), `wake` (`trigger`: `check`,
@@ -357,6 +366,7 @@ Any pane may render or open these; they act in the window where they were clicke
 | --- | --- |
 | `tern-bots:bot/<handle>` | Shows the Bots pane (focuses the one that is open in the session, else opens one) with that bot picked |
 | `tern-bots:bot/<handle>/<view>` | The same, on `chat`, `routines`, `memory`, `skills`, `activity` or `setup` |
+| `tern-bots:beside/<handle>` | Opens that bot alone in a pane right of the bots and boxes in the tab, or focuses the one that shows it |
 | `tern-bots:pane/<pane>` | Focuses that pane |
 | `tern-bots:stop/<pane>` | Ends the turn of the agent in that pane |
 

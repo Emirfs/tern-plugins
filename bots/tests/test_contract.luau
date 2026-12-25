@@ -415,6 +415,41 @@ do
 
 	-- Other links are not this plugin's.
 	check.eq(window.link("https://example.com/tern-bots:bot/bench"), nil, "another link is left to Tern")
+
+	-- `tern-bots:beside/<handle>`: that bot alone in a pane of its own, right of the last one, all of one width.
+	window.block_panes = { { pane = h.cx.pane, block = "bots.crew" }, { pane = 4, block = "boxes.panel" } }
+	window.new_blocks, window.focus = {}, h.cx.pane
+	check.same(window.link("tern-bots:beside/porch"), { handled = true }, "the link is handled")
+	check.same(window.new_blocks[1].args, { "only", "porch" }, "a pane opens for that bot alone")
+	check.same(window.new_blocks[1].opts, { target = 4, dir = "right" }, "right of the last bot or box")
+	check.eq(#window.evened, 1, "and the tab's panes share its width")
+	local beside: number = window.new_blocks[1].pane
+	local lone = crew.init({ pane = beside, cols = 78, rows = 60, cwd = "/work", frame = function() end, render = function() end } :: any, window.new_blocks[1].args, nil)
+	window.link("tern-bots:beside/porch")
+	check.same({ #window.new_blocks, window.focus }, { 1, beside }, "a bot that is open beside is focused, not opened twice")
+	window.commands.open.run(window.cx)
+	check.eq(window.focus, h.cx.pane, "Bots: open goes to the pane with every bot")
+	window.link("tern-bots:bot/porch")
+	check.eq(window.focus, beside, "a link to that bot goes to its own pane")
+	table.insert(window.block_panes, { pane = 6 })
+	window.link("tern-bots:beside/bench")
+	check.same({ #window.new_blocks, #window.evened }, { 2, 1 }, "beside a terminal too, but nothing is resized")
+
+	-- The pane itself: that bot, picked with a select, without the list and the head row.
+	local view = crew.view(lone, h.cx)
+	check.eq(stub.find(view, "main.head"), nil, "no head row")
+	check.eq(stub.find(view, "main.body.side"), nil, "no list, however wide")
+	check.eq(stub.find(view, "main.body.strip"), nil, "and no strip")
+	check.eq(stub.find(view, "main.body.detail.who.actions.pick").p.value, "porch", "a select names the bot")
+	crew.event(lone, { ev = "change", id = "main.body.detail.who.actions.pick", value = "bench" }, h.cx)
+	check.eq(lone.selected, "bench", "and picks another")
+	local answer = h.send({ op = "poll", window = "a", agents = {} })
+	check.same(answer.alone, { { pane = beside, handle = "bench" } }, "the window hears which pane shows which bot alone")
+	check.same(crew.save(lone), { selected = "bench", tab = "chat", alone = true }, "a restart keeps it")
+	local back = crew.init(h.cx, { "only", "porch" }, crew.save(lone))
+	check.same({ back.selected, back.alone }, { "bench", true }, "on the bot it showed last")
+	crew.event(lone, { ev = "action", id = "main.body.detail.who.actions.more", act = "show-all" }, h.cx)
+	check.truthy(stub.find(crew.view(lone, h.cx), "main.head"), "Show every bot here makes it the whole pane")
 end
 
 ---------------------------------------------------------------------------

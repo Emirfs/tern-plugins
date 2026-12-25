@@ -1,11 +1,12 @@
 schema = 1
 id = "bots"
 name = "Bots"
-version = "0.3.0"
+version = "0.5.0"
 description = "Teammates with a name and a job: write to a bot, answer what it asks, and read what it starts by itself as routines. Tern wakes it only when there is something to do."
 icon = "sparkle"
 host = "host.luau"
 window = "window.luau"
+styles = ["style.css"]
 
 [[blocks]]
 id = "crew"

@@ -5,8 +5,9 @@
 -- same page the pane does.
 --
 -- Node ids are fixed by the keys below, because fields are focused and events are read by id:
---   main.head, main.needs.<n>, main.body.roster | main.body.strip, main.body.detail.who,
---   main.body.detail.tabs, main.body.detail.<view>, dock.composer, layer.form.<field>.in
+--   main.head, main.body.side.roster | main.body.strip, main.body.side.needs | main.body.needs,
+--   main.body.detail.who, main.body.detail.tabs, main.body.detail.<view>, main.body.detail.composer,
+--   layer.form.<field>.in
 
 local Crew = require("./crew")
 local Cron = require("./cron")
@@ -23,17 +24,19 @@ type Entry = Log.Entry
 local Page = {}
 
 Page.TABS = { "chat", "routines", "memory", "skills", "activity", "setup" }
+-- The message box of the Chat view.
+Page.COMPOSER_ID = "main.body.detail.composer"
+-- The select that picks the bot in a pane that shows one alone.
+Page.PICK_ID = "main.body.detail.who.actions.pick"
 -- From this many columns on the roster stands beside the selected bot; under it, it folds to a strip.
 Page.WIDE_COLS = 170
+-- Under this many the bot's head leaves out its handle: three panes share a screen.
+local SLIM_COLS = 100
 -- Rows of a view that are drawn; the rest is counted.
 local CHAT_SHOWN = 120
 local ACTIVITY_SHOWN = 100
 local LESSONS_SHOWN = 60
 local NEEDS_SHOWN = 4
--- A terminal row's height in lines of the sans face: how many lines the conversation may take is counted
--- from the pane's rows, since a node's height bound takes lines and no share of the pane. An estimate that is
--- off costs little: the composer stays in the dock, and the page scrolls by what is over.
-local LINES_PER_ROW = 0.92
 
 export type Notes = { lessons: { Text.Lesson }, recipes: { Text.Recipe } }
 export type Confirm = { action: string, handle: string, target: string?, head: string, text: string, label: string }
@@ -41,6 +44,8 @@ export type Setup = { field: string, edit: Edit.Edit, error: string? }
 export type Pane = {
 	selected: string?,
 	tab: string,
+	-- Shows the selected bot and nothing of the others: a pane opened beside another one.
+	alone: boolean?,
 	-- The field with the keys outside a form: "composer", or nil.
 	focus: string?,
 	drafts: { [string]: Edit.Edit },
@@ -96,6 +101,22 @@ function Page.stamp(m: Model, at: number): string
 		return time
 	end
 	return `{f.day} {MONTHS[f.month]} {time}`
+end
+
+local function clock_time(m: Model, at: number): string
+	local f = m.clock.fields(at)
+	return string.format("%02d:%02d", f.hour, f.min)
+end
+
+-- The day a moment is on, as the rule over a day of the conversation says it.
+local function day_of(m: Model, at: number): string
+	local f, today, yesterday = m.clock.fields(at), m.clock.fields(m.now), m.clock.fields(m.now - 86400)
+	if f.year == today.year and f.month == today.month and f.day == today.day then
+		return "Today"
+	elseif f.year == yesterday.year and f.month == yesterday.month and f.day == yesterday.day then
+		return "Yesterday"
+	end
+	return `{f.day} {MONTHS[f.month]}`
 end
 
 --- The bot that is shown: the one picked, else the first.
@@ -285,12 +306,19 @@ local function muted(ui: any, text: string, key: string?): any
 	return ui.node("text", { key = key, spans = { ui.span(text, "muted") } })
 end
 
+--- What a bot's mark says: a name that ends in a number keeps it ("pump 2" is P2), so bots of one kind
+--- differ; Tern makes the initials of any other.
+function Page.mark(name: string): string
+	local letter, number = string.match(name, "^%s*(%a).-(%d%d?)%s*$")
+	return if letter and number then string.upper(letter) .. number else name
+end
+
 local function avatar(ui: any, m: Model, handle: string, size: string, key: string?): any
 	local face = Page.face(m, handle)
 	return ui.node("avatar", {
 		key = key,
 		variant = "square",
-		text = Page.name(m, handle),
+		text = Page.mark(Page.name(m, handle)),
 		seed = handle,
 		size = size,
 		status = if face.tone == "muted" then nil else face.tone,
@@ -351,103 +379,88 @@ local function question(m: Model, handle: string, ask: Entry): any
 	})
 end
 
-local function needs(m: Model, list: { Need }): any
+-- What each kind of need says after the bot's name, its icon and tone, and the button that settles it.
+local NEEDS: { [string]: { head: string, icon: string, tone: string, button: string, act: string } } = {
+	ask = { head = " asks", icon = "help", tone = "pending", button = "Answer", act = "answer" },
+	input = { head = " waits for you in its pane", icon = "terminal", tone = "warning", button = "Open its pane", act = "go-to-pane" },
+	held = { head = " could not start", icon = "warn", tone = "error", button = "Retry", act = "retry" },
+	check = { head = "'s check is failing", icon = "warn", tone = "error", button = "Retry", act = "retry-check" },
+}
+
+-- What waits on the owner, an entry each: under the roster in a wide pane, over the bot in a narrow one, where
+-- an entry is `slim`, one line. A question's choices are in its bot's conversation, which Answer opens.
+local function needs(m: Model, list: { Need }, slim: boolean): any
 	local ui = m.ui
-	local cards: { any } = {
+	local entries: { any } = {
 		ui.node("text", { key = "label", spans = { ui.span("Needs you", "strong"), ui.span(`  {#list}`, "muted") } }),
 	}
 	for i, need in list do
 		if i > NEEDS_SHOWN then
-			table.insert(cards, muted(ui, `…and {#list - NEEDS_SHOWN} more: pick the bot to see them.`, "more"))
+			table.insert(entries, muted(ui, `…and {#list - NEEDS_SHOWN} more: pick the bot to see them.`, "more"))
 			break
 		end
-		local key = `n{i}`
-		local name = Page.name(m, need.handle)
+		local kind = NEEDS[need.kind]
 		local at = need.at
-		local when = if at then Text.ago(at, m.now) else nil
-		local ask = need.ask
-		if ask then
-			table.insert(
-				cards,
-				ui.node("card", {
-					key = key,
-					icon = "help",
-					tone = "pending",
-					head = { ui.span(name, "strong"), ui.span(" asks") },
-					meta = when,
-					["end"] = id("main", "needs", key, "end"),
-				}, {
-					ui.node("button", {
-						key = "end",
-						text = "Answer",
-						size = "sm",
-						icon = "message",
-						actions = { click = "answer=" .. need.handle },
-					}),
-					question(m, need.handle, ask),
-				})
-			)
-		else
-			local head_text, button, tone, icon
-			if need.kind == "input" then
-				head_text, tone, icon = " waits for you in its pane", "warning", "terminal"
-				button = ui.node("button", {
+		local why = ui.span(Text.clip(need.text, 400), "muted")
+		local entry: { any } = {
+			ui.node("row", { key = "top", gap = "sm", align = "center" }, {
+				ui.node("icon", { key = "ic", name = kind.icon, tone = kind.tone }),
+				ui.node("text", {
+					key = "head",
+					grow = 1,
+					basis = 0,
+					truncate = if slim then "end" else nil,
+					title = if slim then need.text else nil,
+					spans = {
+						ui.span(Page.name(m, need.handle), "strong"),
+						ui.span(kind.head),
+						if slim then ui.span("  ", "muted") else ui.span(if at then "  " .. Text.ago(at, m.now) else "", "muted"),
+						if slim then why else ui.span(""),
+					},
+				}),
+				ui.node("button", {
 					key = "end",
-					text = "Open its pane",
+					text = kind.button,
 					size = "sm",
-					actions = { click = "go-to-pane=" .. need.handle },
-				})
-			elseif need.kind == "held" then
-				head_text, tone, icon = " could not start", "error", "warn"
-				button = ui.node("button", {
-					key = "end",
-					text = "Retry",
-					size = "sm",
-					icon = "repeat",
-					actions = { click = "retry=" .. need.handle },
-				})
-			else
-				head_text, tone, icon = "'s check is failing", "error", "warn"
-				button = ui.node("button", {
-					key = "end",
-					text = "Retry",
-					size = "sm",
-					icon = "repeat",
-					actions = { click = `retry-check={need.handle}/{need.routine or ""}` },
-				})
-			end
-			table.insert(
-				cards,
-				ui.node("card", {
-					key = key,
-					icon = icon,
-					tone = tone,
-					head = { ui.span(name, "strong"), ui.span(head_text) },
-					meta = when,
-					["end"] = id("main", "needs", key, "end"),
-				}, {
-					button,
-					ui.node("text", { key = "why", lines = 2, spans = { ui.span(Text.clip(need.text, 400), "muted") } }),
-				})
-			)
+					actions = { click = `{kind.act}={need.handle}{if need.kind == "check" then "/" .. (need.routine or "") else ""}` },
+				}),
+			}),
+		}
+		if not slim then
+			table.insert(entry, ui.node("text", { key = "why", lines = 2, title = need.text, spans = { why } }))
 		end
+		table.insert(entries, ui.node("col", { key = `n{i}`, gap = "xs", role = "bots.need" }, entry))
 	end
-	return ui.node("col", { key = "needs", gap = "sm" }, cards)
+	return ui.node("col", { key = "needs", gap = "sm", role = "bots.needs" }, entries)
 end
 
 ---------------------------------------------------------------------------
 -- The roster
 
--- One bot of the roster beside the selected bot: its mark, its name and state, its role.
+-- What the list says under a bot's name: its role, else the last thing said in its conversation.
+local function under_name(m: Model, handle: string): string
+	local bot = m.bots[handle]
+	if not bot then
+		return m.problems[handle] or ""
+	elseif bot.role ~= "" then
+		return bot.role
+	end
+	local last = Log.last_words(m.chats[handle] or {})
+	if not last then
+		return "Nothing said yet"
+	end
+	local said = string.gsub(last.text, "[%*`#]", "")
+	return (if last.kind == "owner" or last.kind == "answer" then "You: " else "") .. Text.clip(said, 120)
+end
+
+-- One bot of the roster beside the selected bot: its mark, its name and state, and a line about it.
 local function roster_row(m: Model, handle: string, selected: boolean): any
 	local ui = m.ui
-	local bot = m.bots[handle]
 	local face = Page.face(m, handle)
 	local state = face.word
 	if face.detail and (face.word == "Working" or face.word == "Idle") then
 		state ..= " · " .. face.detail
 	end
-	local under = if not bot then (m.problems[handle] or "") elseif bot.role ~= "" then bot.role else Text.clip(bot.job, 120)
 	return ui.node("row", { key = handle }, {
 		ui.node("row", {
 			key = "bot",
@@ -457,19 +470,16 @@ local function roster_row(m: Model, handle: string, selected: boolean): any
 			basis = 0,
 			role = "bots.bot",
 			mark = if selected then "pick" else nil,
-			actions = { click = "pick=" .. handle },
+			actions = { click = "pick=" .. handle, menu = { { id = "beside=" .. handle, label = "Open beside", icon = "columns" } } },
 		}, {
 			avatar(ui, m, handle, "md", "mark"),
 			ui.node("col", { key = "words", gap = "none", grow = 1, basis = 0 }, {
 				ui.node("row", { key = "top", gap = "sm", justify = "between" }, {
 					ui.node("text", { key = "name", truncate = "end", spans = { ui.span(Page.name(m, handle), "strong") } }),
-					ui.node("text", { key = "state", basis = "content", spans = { ui.span(state, face.tone) } }),
+					-- The state's colour is the dot on the bot's mark.
+					ui.node("text", { key = "state", basis = "content", spans = { ui.span(state, "muted") } }),
 				}),
-				ui.node("text", {
-					key = "role",
-					truncate = "end",
-					spans = { ui.span(under, if bot then "muted" else "warning") },
-				}),
+				ui.node("text", { key = "role", truncate = "end", spans = { ui.span(under_name(m, handle), "muted") } }),
 			}),
 		}),
 	})
@@ -497,7 +507,7 @@ local function strip(m: Model, selected: string?): any
 					key = "name",
 					spans = {
 						ui.span(Page.name(m, handle), if handle == selected then "strong" else nil),
-						ui.span("  " .. face.word, if face.tone == "muted" then "muted" else face.tone),
+						ui.span("  " .. face.word, "muted"),
 					},
 				}),
 			})
@@ -506,12 +516,24 @@ local function strip(m: Model, selected: string?): any
 	return ui.node("row", { key = "strip", gap = "md", wrap = true, role = "bots.strip" }, chips)
 end
 
-local function roster(m: Model, selected: string?): any
+-- The left column of a wide pane: the bots, and under them what waits on the owner.
+local function side(m: Model, selected: string?, need_list: { Need }): any
 	local rows: { any } = {}
 	for _, handle in m.order do
 		table.insert(rows, roster_row(m, handle, handle == selected))
 	end
-	return m.ui.node("col", { key = "roster", gap = "xs", role = "bots.roster", min = { w = "34ch" }, max = { w = "40ch" } }, rows)
+	local children: { any } = { m.ui.node("col", { key = "roster", gap = "xs" }, rows) }
+	if #need_list > 0 then
+		table.insert(children, needs(m, need_list, false))
+	end
+	return m.ui.node("scroll", {
+		key = "side",
+		gap = "lg",
+		role = "bots.side",
+		basis = "content",
+		min = { w = "44ch" },
+		max = { w = "44ch" },
+	}, children)
 end
 
 ---------------------------------------------------------------------------
@@ -524,28 +546,40 @@ local function who(m: Model, handle: string): any
 	local face = Page.face(m, handle)
 	local words: { any } = {
 		ui.node("row", { key = "top", gap = "sm", align = "center" }, {
-			ui.node("text", { key = "name", spans = { ui.span(Page.name(m, handle), "strong"), ui.span(`  @{handle}`, "muted") } }),
-			ui.node("badge", { key = "state", text = face.word, tone = face.tone }),
 			ui.node("text", {
-				key = "detail",
+				key = "name",
 				truncate = "end",
-				spans = { ui.span(if bot and face.detail then face.detail else "", "muted") },
+				spans = { ui.span(Page.name(m, handle), "strong"), ui.span(if m.cols >= SLIM_COLS then `  @{handle}` else "", "muted") },
+			}),
+			ui.node("text", {
+				key = "state",
+				truncate = "end",
+				spans = { ui.span(" ·  " .. face.word .. (if bot and face.detail then " · " .. face.detail else ""), "muted") },
 			}),
 		}),
 	}
-	table.insert(
-		words,
-		ui.node("text", {
-			key = "role",
-			truncate = "end",
-			spans = if bot
-				then { ui.span(if bot.role ~= "" then bot.role else Text.clip(bot.job, 160), "muted") }
-				else { ui.span(m.problems[handle] or "Its definition does not validate.", "warning") },
-		})
-	)
+	if not bot or bot.role ~= "" then
+		table.insert(
+			words,
+			ui.node("text", {
+				key = "role",
+				truncate = "end",
+				spans = if bot
+					then { ui.span(bot.role, "muted") }
+					else { ui.span(m.problems[handle] or "Its definition does not validate.", "warning") },
+			})
+		)
+	end
+	local working = face.word == "Working"
 	local actions: { any } = {}
-	if bot then
-		local working = face.word == "Working"
+	if m.pane.alone then
+		-- No list here: the bot is picked where the other actions stand, and those are in the menu.
+		local options: { any } = {}
+		for _, each in m.order do
+			table.insert(options, { value = each, label = Page.name(m, each), detail = Page.face(m, each).word })
+		end
+		table.insert(actions, ui.node("select", { key = "pick", variant = "field", value = handle, options = options, title = "Pick a bot (↑ ↓)" }))
+	elseif bot then
 		if working and bs.pane then
 			table.insert(
 				actions,
@@ -575,8 +609,26 @@ local function who(m: Model, handle: string): any
 				actions = { click = "toggle-pause" },
 			})
 		)
+		table.insert(
+			actions,
+			ui.node("button", {
+				key = "beside",
+				text = if m.cols >= Page.WIDE_COLS then "Open beside" else "",
+				variant = "quiet",
+				icon = "columns",
+				keys = { "v" },
+				title = "Open this bot alone in a pane beside this one",
+				actions = { click = "beside" },
+			})
+		)
 	end
 	local more: { any } = {}
+	if bot and m.pane.alone then
+		table.insert(more, { id = "wake", label = "Wake now", icon = "bolt", keys = { "w" }, disabled = if working then "It is working already." else false })
+		table.insert(more, { id = "toggle-pause", label = if bot.paused then "Resume" else "Pause", icon = if bot.paused then "play" else "pause", keys = { "p" } })
+		table.insert(more, { id = "show-all", label = "Show every bot here", icon = "users" })
+		table.insert(more, "-")
+	end
 	if bot then
 		table.insert(more, { id = "run-routines", label = "Run its checks now", icon = "repeat", keys = { "c" } })
 		table.insert(more, { id = "go-to-pane", label = "Open its pane", icon = "terminal", keys = { "g" }, disabled = if bs.pane then false else "Its agent starts with its next wake." })
@@ -602,17 +654,17 @@ local function tabs(m: Model, handle: string): any
 	local ui = m.ui
 	local bot = m.bots[handle]
 	local notes = m.notes[handle]
-	local function counted(label: string, n: number): any
-		return if n > 0 then { ui.span(label .. " "), ui.span(tostring(n), "muted") } else label
+	local function count(n: number): string?
+		return if n > 0 then tostring(n) else nil
 	end
 	return ui.node("tabs", {
 		key = "tabs",
 		active = m.pane.tab,
 		items = {
 			{ id = "chat", label = "Chat" },
-			{ id = "routines", label = counted("Routines", if bot then #bot.routines else 0) },
-			{ id = "memory", label = counted("Memory", if notes then #notes.lessons else 0) },
-			{ id = "skills", label = counted("Skills", if notes then #notes.recipes else 0) },
+			{ id = "routines", label = "Routines", badge = count(if bot then #bot.routines else 0) },
+			{ id = "memory", label = "Memory", badge = count(if notes then #notes.lessons else 0) },
+			{ id = "skills", label = "Skills", badge = count(if notes then #notes.recipes else 0) },
 			{ id = "activity", label = "Activity" },
 			{ id = "setup", label = "Setup" },
 		},
@@ -621,36 +673,6 @@ end
 
 ---------------------------------------------------------------------------
 -- Chat
-
---- How many lines the conversation may take so that the page fits the pane: the pane's rows as lines, less
---- what stands above and below it.
-function Page.chat_lines(m: Model, need_list: { Need }, draft: Edit.Edit?): number
-	-- Each part's height in lines, its gap to the next part included.
-	local used = 2.8 -- the head row
-	if #need_list > 0 then
-		used += 1.9
-		for i, need in need_list do
-			if i > NEEDS_SHOWN then
-				used += 1.4
-				break
-			end
-			-- A question wraps; a card of another kind holds two lines at most.
-			used += if need.kind == "ask" then 5.2 + math.ceil(#need.text / math.max(m.cols, 40)) else 3.6
-		end
-	end
-	if m.cols < Page.WIDE_COLS then
-		used += 0.6 + 1.1 * math.ceil(#m.order / 7) -- the strip, a line for every seven bots
-	end
-	used += 2.6 + 2.1 -- who the bot is, the tabs
-	local typed = 1
-	if draft then
-		for _ in string.gmatch(draft.text, "\n") do
-			typed += 1
-		end
-	end
-	used += 3 + math.min(typed, 6) -- the composer and the key legend
-	return math.max(6, math.floor(m.rows * LINES_PER_ROW - used))
-end
 
 local function working(m: Model, handle: string): { any }
 	local ui = m.ui
@@ -692,7 +714,7 @@ local function working(m: Model, handle: string): { any }
 	return out
 end
 
-local WAKE_ICONS: { [string]: string } = { check = "search", schedule = "clock", message = "message" }
+local WAKE_ICONS: { [string]: string } = { check = "search", schedule = "clock" }
 local ROUTINE_OPS: { [string]: string } = {
 	added = "Routine made",
 	changed = "Routine changed",
@@ -701,7 +723,7 @@ local ROUTINE_OPS: { [string]: string } = {
 	stopped = "Routine stopped",
 }
 
-local function chat(m: Model, handle: string, need_list: { Need }): any
+local function chat(m: Model, handle: string): any
 	local ui = m.ui
 	local bot = m.bots[handle]
 	local entries = m.chats[handle] or {}
@@ -732,7 +754,7 @@ local function chat(m: Model, handle: string, need_list: { Need }): any
 				ui.node("suggestions", { key = "suggest", items = items }),
 			}))
 		end
-		return ui.node("col", { key = "chat", gap = "md" }, nodes)
+		return ui.node("col", { key = "chat", gap = "md", grow = 1 }, nodes)
 	end
 	local first = math.max(1, #entries - CHAT_SHOWN + 1)
 	if first > 1 then
@@ -745,13 +767,24 @@ local function chat(m: Model, handle: string, need_list: { Need }): any
 	-- Who spoke last and when: a bot that goes on within a few minutes needs no second head.
 	local before: string? = nil
 	local before_at = 0
+	local day: string? = nil
+	-- What woke the bot, for the head of what it says next.
+	local woken: { words: string, sentence: string }? = nil
 	for i = first, #entries do
 		local entry = entries[i]
 		local key = `e{i}`
-		local time = Page.stamp(m, entry.at)
+		local time = clock_time(m, entry.at)
+		local on = day_of(m, entry.at)
+		if on ~= day then
+			day, before = on, nil
+			table.insert(nodes, ui.node("rule", { key = `d{i}`, label = on }))
+		end
 		if entry.kind == "owner" or entry.kind == "answer" then
-			table.insert(nodes, ui.node("message", { key = key, side = "end", time = time }, { ui.node("md", { key = "text", text = entry.text }) }))
-			before, before_at = "owner", entry.at
+			table.insert(
+				nodes,
+				ui.node("message", { key = key, variant = "bubble", side = "end", time = time }, { ui.node("md", { key = "text", text = entry.text }) })
+			)
+			before, before_at, woken = "owner", entry.at, nil
 		elseif entry.kind == "bot" or entry.kind == "ask" then
 			local body: { any } = { avatar(ui, m, handle, "sm", "av") }
 			local asks = entry.kind == "ask"
@@ -764,25 +797,54 @@ local function chat(m: Model, handle: string, need_list: { Need }): any
 				nodes,
 				ui.node("message", {
 					key = key,
+					variant = "bubble",
 					author = name,
-					time = time,
+					time = if woken then `{time} · {woken.words}` else time,
+					title = if woken then woken.sentence else nil,
 					avatar = id(base, key, "av"),
-					continued = before == "bot" and entry.at - before_at < 300,
+					continued = before == "bot" and not woken and entry.at - before_at < 300,
 					status = if asks and open[entry.id or ""] then "Waiting for your answer" else nil,
 				}, body)
 			)
-			before, before_at = "bot", entry.at
-		elseif entry.kind == "wake" then
+			before, before_at, woken = "bot", entry.at, nil
+		elseif entry.kind == "wake" and entry.trigger == "message" then
+			-- Another agent wrote: a message like any other, from that agent.
+			local from = entry.from or ""
+			local known = m.bots[from] ~= nil or m.problems[from] ~= nil
 			table.insert(
 				nodes,
-				ui.node("rule", {
+				ui.node("message", {
 					key = key,
-					variant = "note",
-					icon = WAKE_ICONS[entry.trigger or ""] or "clock",
-					label = Text.clip(entry.text, 200),
-					time = time,
+					variant = "bubble",
+					author = if known then Page.name(m, from) elseif from ~= "" then from else "Another program",
+					time = `{time} · to {name}`,
+					avatar = id(base, key, "av"),
+				}, {
+					if known then avatar(ui, m, from, "sm", "av") else ui.node("avatar", { key = "av", variant = "square", icon = "message", seed = from, size = "sm" }),
+					ui.node("md", { key = "text", text = entry.text }),
 				})
 			)
+			before, woken = nil, nil
+		elseif entry.kind == "wake" then
+			-- What the bot says next has it in its head, with the routine on its tooltip.
+			local check = entry.trigger == "check"
+			local sentence = Text.plain_routine(entry.text)
+			local after = entries[i + 1]
+			if after and after.kind == "bot" then
+				woken = { words = if check then "its check found something" else "a routine woke it", sentence = sentence }
+			else
+				table.insert(
+					nodes,
+					ui.node("rule", {
+						key = key,
+						variant = "note",
+						icon = WAKE_ICONS[entry.trigger or ""] or "clock",
+						label = if check then "Its check found something" else "A routine woke it: " .. Text.clip(sentence, 160),
+						title = sentence,
+						time = time,
+					})
+				)
+			end
 			before = nil
 		elseif entry.kind == "routine" then
 			table.insert(
@@ -794,12 +856,12 @@ local function chat(m: Model, handle: string, need_list: { Need }): any
 					tone = "accent",
 					label = {
 						ui.span((ROUTINE_OPS[entry.op or ""] or "Routine") .. (if entry.by == "bot" then ` by {name}: ` else ": ")),
-						ui.span(Text.clip(entry.text, 200), "muted"),
+						ui.span(Text.clip(Text.plain_routine(entry.text), 160), "muted"),
 					},
 					time = time,
 				})
 			)
-			before = nil
+			before, woken = nil, nil
 		end
 	end
 	if face.word == "Working" then
@@ -807,13 +869,13 @@ local function chat(m: Model, handle: string, need_list: { Need }): any
 			table.insert(nodes, node)
 		end
 	end
-	local lines = Page.chat_lines(m, need_list, m.pane.drafts[handle])
 	return ui.node("scroll", {
 		key = "chat",
+		role = "bots.log",
 		stick = "end",
-		gap = "none",
+		gap = "sm",
 		noun = { "message", "messages" },
-		max = { h = `{lines}lines` },
+		grow = 1,
 	}, nodes)
 end
 
@@ -1506,9 +1568,6 @@ local function dock(m: Model, selected: string?): any
 			})
 		)
 	end
-	if selected and pane.tab == "chat" then
-		table.insert(children, composer(m, selected))
-	end
 	local keys: { { any } }
 	if pane.recipe then
 		keys = { { { "e" }, "open the file" }, { { "esc" }, "close" } }
@@ -1534,7 +1593,10 @@ local function dock(m: Model, selected: string?): any
 		end
 		table.insert(keys, { { "w" }, "wake" } :: { any })
 		table.insert(keys, { { "p" }, "pause" } :: { any })
-		table.insert(keys, { { "n" }, "new bot" } :: { any })
+		if not pane.alone then
+			table.insert(keys, { { "v" }, "open beside" } :: { any })
+			table.insert(keys, { { "n" }, "new bot" } :: { any })
+		end
 	end
 	table.insert(children, legend(ui, keys))
 	return ui.node("col", { gap = "sm" }, children)
@@ -1546,10 +1608,18 @@ function Page.view(m: Model): ({ main: any, dock: any, layer: any }, string?)
 	local pane = m.pane
 	local selected = Page.selected(m)
 	local need_list = Page.needs(m)
-	local main: { any } = { head(m) }
-	if #need_list > 0 then
-		table.insert(main, needs(m, need_list))
+	local alone = pane.alone and selected ~= nil
+	if alone then
+		-- Only its own, and not its question: that is in the conversation below.
+		local own: { Need } = {}
+		for _, need in need_list do
+			if need.handle == selected and need.kind ~= "ask" then
+				table.insert(own, need)
+			end
+		end
+		need_list = own
 	end
+	local main: { any } = if alone then {} else { head(m) }
 	if not selected then
 		local starts: { any } = {}
 		for i, start in Def.STARTS do
@@ -1583,13 +1653,31 @@ function Page.view(m: Model): ({ main: any, dock: any, layer: any }, string?)
 		elseif pane.tab == "setup" then
 			view = setup(m, selected)
 		else
-			view = chat(m, selected, need_list)
+			view = chat(m, selected)
 		end
-		local detail = ui.node("col", { key = "detail", gap = "md", grow = 1, basis = 0 }, { who(m, selected), tabs(m, selected), view })
-		if m.cols >= Page.WIDE_COLS then
-			table.insert(main, ui.node("row", { key = "body", gap = "lg", align = "start" }, { roster(m, selected), detail }))
+		local parts: { any } = { who(m, selected), tabs(m, selected), view }
+		-- The Chat view takes the height the pane has (`bots.fill` in style.css): the conversation scrolls inside
+		-- it, over the message box. Any other view takes what it needs, and the page scrolls.
+		local fills = pane.tab == "chat"
+		if fills then
+			table.insert(parts, composer(m, selected))
+		end
+		local detail = ui.node("col", { key = "detail", gap = "md", grow = 1, basis = 0, min = if fills then { h = 0 } else nil }, parts)
+		local body: { [string]: any } = { key = "body", grow = 1, role = if fills then "bots.fill" else nil }
+		if m.cols >= Page.WIDE_COLS and not alone then
+			body.gap, body.align = "lg", "stretch"
+			table.insert(main, ui.node("row", body, { side(m, selected, need_list), detail }))
 		else
-			table.insert(main, ui.node("col", { key = "body", gap = "md" }, { strip(m, selected), detail }))
+			body.gap = "md"
+			local stacked: { any } = {}
+			if not alone then
+				table.insert(stacked, strip(m, selected))
+			end
+			if #need_list > 0 then
+				table.insert(stacked, needs(m, need_list, true))
+			end
+			table.insert(stacked, detail)
+			table.insert(main, ui.node("col", body, stacked))
 		end
 	end
 	if #m.state.problems > 0 then
@@ -1614,7 +1702,7 @@ function Page.view(m: Model): ({ main: any, dock: any, layer: any }, string?)
 	elseif pane.setup and pane.tab == "setup" and selected then
 		focus = id("main", "body", "detail", "setup", "fields", pane.setup.field, "in")
 	elseif pane.focus == "composer" and pane.tab == "chat" and selected then
-		focus = id("dock", "composer")
+		focus = Page.COMPOSER_ID
 	end
 	return {
 		main = ui.node("col", { gap = "lg", role = "bots.crew" }, main),

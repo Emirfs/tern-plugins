@@ -232,7 +232,7 @@ do
 	crew.key(pane, key("enter"), h.cx)
 	check.eq(pane.focus, "composer", "Enter gives the keys to the message box")
 	crew.view(pane, h.cx)
-	check.same(h.frames[#h.frames - 1] or h.frames[#h.frames], { "focus", "dock.composer" }, "and the box is focused")
+	check.same(h.frames[#h.frames - 1] or h.frames[#h.frames], { "focus", "main.body.detail.composer" }, "and the box is focused")
 	type_text(h, pane, "Is main green?")
 	crew.key(pane, key("enter", { shift = true }), h.cx)
 	type_text(h, pane, "Say why.")
@@ -312,6 +312,84 @@ do
 end
 
 ---------------------------------------------------------------------------
+-- What an omp bot answers comes from its session file, whole: its pane still draws the answer when the turn
+-- ends, and shows its thoughts before it.
+do
+	local world = stub.world()
+	put_bot(world, "scout", { routines = { { id = "r1", when = { command = "./news.sh --box fa-1", every_minutes = 1 } } } })
+	put_bot(world, "pump-2", { name = "pump 2" })
+	local h = stub.host(ROOT, world)
+	h.tick()
+	local crew = h.blocks.crew
+	local pane = crew.init(h.cx, {}, { selected = "scout" })
+	local function message(role: string, stop: string?, content: any): string
+		return encode({ type = "message", message = { role = role, stopReason = stop, content = content } }) .. "\n"
+	end
+	local prompt = message("user", nil, { { type = "text", text = "Look." } })
+	local call = message("assistant", "toolUse", { { type = "text", text = "I look." }, { type = "toolCall", name = "bash" } })
+	local final = message("assistant", "stop", { { type = "thinking", thinking = "Is it?" }, { type = "text", text = "The board is back.\n\nNothing to do." } })
+	local usage = encode({ type = "model_usage", completion = { reply = "no message" } }) .. "\n"
+
+	world.now += 60
+	h.tick()
+	h.finish(h.procs[1], { quiet = false, failed = false, text = "online" })
+	local jobs = poll(h, "a")
+	local agent_pane = started(world, jobs[1])
+	local agent = agent_of(world, agent_pane)
+	agent.omp_session_file = "/sessions/scout.jsonl"
+	world.files["/sessions/scout.jsonl"] = prompt .. call
+	poll(h, "a")
+
+	-- The turn ended, its answer is not on disk yet: nothing is taken from the pane.
+	agent.state, agent.last = "idle", "Thinking…\nIs it?"
+	poll(h, "a")
+	local chat = entries(world, "scout", "chat.jsonl")
+	check.eq(chat[#chat].kind, "wake", "half an answer is not kept")
+	world.files["/sessions/scout.jsonl"] = prompt .. call .. final .. usage
+	poll(h, "a")
+	chat = entries(world, "scout", "chat.jsonl")
+	check.eq(chat[#chat].text, "The board is back.\n\nNothing to do.", "the answer is whole, without the thoughts")
+	poll(h, "a")
+	check.eq(#entries(world, "scout", "chat.jsonl"), #chat, "and taken once")
+
+	-- In the pane: one message that says what brought it, without the check's command line.
+	local said = stub.find(crew.view(pane, h.cx), `main.body.detail.chat.e{#chat}`)
+	check.truthy(has(said.p.time, "its check found something"), "its head says that a check brought it")
+	check.eq(has(view_text(h, pane), "./news.sh"), false, "the command line is not in the conversation")
+
+	-- A file that never gets the answer: after a few polls the pane's words count, but never its thoughts.
+	h.send({ op = "wake", handle = "scout", text = "And now?" })
+	jobs = poll(h, "a")
+	world.files[`/data/taken/{jobs[1].id}.json`] = encode({ v = 1, id = jobs[1].id, result = "asked", pane = agent_pane })
+	world.files["/sessions/scout.jsonl"] ..= prompt
+	agent.state = "working"
+	poll(h, "a")
+	agent.state, agent.last = "idle", "It is online.\n·\n7.9s · 2K tok · $0.08 this turn"
+	for _ = 1, 4 do
+		poll(h, "a")
+	end
+	chat = entries(world, "scout", "chat.jsonl")
+	check.eq(chat[#chat].text, "It is online.", "without the line the pane adds under a turn")
+
+	-- Another bot writes to it: that bot's message, as it wrote it.
+	world.files["/data/wake/t1.json"] = encode({
+		v = 1,
+		id = "t1",
+		handle = "scout",
+		from = "pump-2",
+		text = '[talk] Message from @pump-2; to answer: agent_send to="pump-2".\n@pump-2 (bot) says: Two things:\n1. My board is back.\n2. Yours?',
+	})
+	h.tick()
+	jobs = poll(h, "a")
+	world.files[`/data/taken/{jobs[1].id}.json`] = encode({ v = 1, id = jobs[1].id, result = "asked", pane = agent_pane })
+	poll(h, "a")
+	chat = entries(world, "scout", "chat.jsonl")
+	check.same({ chat[#chat].from, chat[#chat].text }, { "pump-2", "Two things:\n1. My board is back.\n2. Yours?" }, "the conversation has its words, not Talk's")
+	said = stub.find(crew.view(pane, h.cx), `main.body.detail.chat.e{#chat}`)
+	check.eq(said.p.author, "pump 2", "under that bot's name")
+end
+
+---------------------------------------------------------------------------
 -- A question: it waits under Needs you and in the conversation, and the answer wakes the bot with it.
 do
 	local world = stub.world()
@@ -329,13 +407,17 @@ do
 	local text = view_text(h, pane)
 	check.truthy(has(text, "Needs you"), "a question shows under Needs you, whichever bot is picked")
 	check.truthy(has(text, "Move PR 209 to the next release?"), "with its words")
-	check.truthy(has(text, "Keep it"), "and its choices")
+	check.eq(has(text, "Keep it"), false, "its choices are in its own conversation")
 	check.truthy(has(text, "Waiting on you"), "and the bot waits on the owner")
 	check.truthy(has(text, "1 waiting on you"), "the head row counts it")
 	check.eq(#entries(world, "ledger", "chat.jsonl"), 1, "a note that is no question is dropped")
 
-	-- The owner picks a choice where the question is drawn.
-	crew.event(pane, { ev = "change", id = "main.needs.n1.q-ledger-7c2e", item = "7c2e", value = "Keep it" }, h.cx)
+	-- Answer opens the conversation, where the owner picks a choice.
+	crew.event(pane, { ev = "action", id = "main.body.side.needs.n1.top.end", act = "answer", value = "ledger" }, h.cx)
+	check.truthy(stub.find(crew.view(pane, h.cx), "main.body.detail.chat.e1.q-ledger-7c2e"), "the question is drawn with its choices")
+	check.truthy(has(view_text(h, pane), "Keep it"), "each by its words")
+	crew.key(pane, key("escape"), h.cx)
+	crew.event(pane, { ev = "change", id = "main.body.detail.chat.e1.q-ledger-7c2e", item = "7c2e", value = "Keep it" }, h.cx)
 	local chat = entries(world, "ledger", "chat.jsonl")
 	check.eq(chat[2].kind, "answer", "the answer is in the conversation")
 	check.eq(chat[2].ask, "7c2e", "for its question")
@@ -344,7 +426,8 @@ do
 	check.eq(jobs[1].handle, "ledger", "the answer wakes the bot")
 	check.eq(jobs[1].text, "[Answer from the owner] You asked: Move PR 209 to the next release?\nThe owner answers: Keep it", "with the question and the answer")
 	check.eq(has(view_text(h, pane), "Needs you"), false, "an answered question no longer waits")
-	crew.event(pane, { ev = "change", id = "main.needs.n1.q-ledger-7c2e", item = "7c2e", value = "Move it" }, h.cx)
+	crew.event(pane, { ev = "change", id = "main.body.detail.chat.e1.q-ledger-7c2e", item = "7c2e", value = "Move it" }, h.cx)
+	pane.selected = "scout"
 	check.eq(#entries(world, "ledger", "chat.jsonl"), 2, "a question is answered once")
 
 	-- An open question is answered by writing, or with the key of a choice.
@@ -352,7 +435,7 @@ do
 	told(world, { handle = "ledger", kind = "ask", id = "a2", text = "Who signs the release?" })
 	told(world, { handle = "ledger", kind = "ask", id = "a3", text = "Tag it now?", choices = { "Yes", "Not yet" } })
 	h.tick()
-	crew.event(pane, { ev = "action", id = "main.needs.n1.end", act = "answer", value = "ledger" }, h.cx)
+	crew.event(pane, { ev = "action", id = "main.body.side.needs.n1.top.end", act = "answer", value = "ledger" }, h.cx)
 	check.eq(pane.selected, "ledger", "Answer picks the bot")
 	check.eq(pane.focus, "composer", "and gives the keys to its message box")
 	check.truthy(has(view_text(h, pane), "Answer Ledger…"), "which asks for the answer")
@@ -388,8 +471,8 @@ do
 	check.truthy(has(text, "gh: not logged in"), "and what failed")
 	local record = entries(world, "scout", "activity.jsonl")
 	check.eq(record[#record].kind, "failure", "the failure is on the record")
-	local needs = stub.find(crew.view(pane, h.cx), "main.needs")
-	check.truthy(needs, "the cards are under Needs you")
+	local retry = stub.find(crew.view(pane, h.cx), "main.body.side.needs.n1.top.end")
+	check.eq(retry.p.actions.click, "retry-check=scout/r1", "its entry under the bots has the button that runs that check")
 
 	-- The bot is told about the failure once; when its turn is over, Retry runs that check now, whatever its
 	-- interval says.
@@ -399,7 +482,7 @@ do
 	poll(h, "a")
 	agent_of(world, first_pane).state = "idle"
 	poll(h, "a")
-	crew.event(pane, { ev = "action", id = "main.needs.n1.end", act = "retry-check", value = "scout/r1" }, h.cx)
+	crew.event(pane, { ev = "action", id = "main.body.side.needs.n1.top.end", act = "retry-check", value = "scout/r1" }, h.cx)
 	check.eq(#h.procs, 2, "Retry runs the check again")
 	h.finish(h.procs[2], { quiet = true, failed = false, text = "" })
 	check.eq(has(view_text(h, pane), "Needs you"), false, "a check that passes again needs nobody")
@@ -418,8 +501,10 @@ do
 	check.truthy(has(text, "waits for you in its pane"), "an agent that waits for input needs the owner")
 	check.truthy(has(text, "Open its pane"), "who is sent to its pane")
 	check.truthy(has(text, "Waiting on you"), "and the bot's state says so")
-	crew.event(pane, { ev = "action", id = "main.needs.n1.end", act = "go-to-pane", value = "scout" }, h.cx)
-	check.eq(h.opened[#h.opened], `tern-bots:pane/{agent_pane}`, "the card's button goes there")
+	crew.event(pane, { ev = "action", id = "main.body.side.needs.n1.top.end", act = "go-to-pane", value = "scout" }, h.cx)
+	check.eq(h.opened[#h.opened], `tern-bots:pane/{agent_pane}`, "the entry's button goes there")
+	h.cx.cols = 119
+	check.truthy(stub.find(crew.view(pane, h.cx), "main.body.needs.n1"), "a narrow pane has it over the bot")
 end
 
 ---------------------------------------------------------------------------
@@ -710,14 +795,14 @@ do
 	local crew = h.blocks.crew
 	local pane = crew.init(h.cx, {}, nil)
 	local wide = crew.view(pane, h.cx)
-	check.truthy(stub.find(wide, "main.body.roster"), "a wide pane has the roster beside the bot")
+	check.truthy(stub.find(wide, "main.body.side.roster"), "a wide pane has the roster beside the bot")
 	check.eq(stub.find(wide, "main.body.strip"), nil, "and no strip")
 	check.truthy(stub.find(wide, "main.body.detail.who"), "the picked bot has its head")
-	check.truthy(stub.find(wide, "dock.composer"), "and the Chat view its message box in the dock")
+	check.truthy(stub.find(wide, "main.body.detail.composer"), "and the Chat view its message box under the conversation")
 	h.cx.cols = 119
 	local narrow = crew.view(pane, h.cx)
 	check.truthy(stub.find(narrow, "main.body.strip"), "a narrow pane folds the roster to a strip")
-	check.eq(stub.find(narrow, "main.body.roster"), nil, "and has no side list")
+	check.eq(stub.find(narrow, "main.body.side"), nil, "and has no side list")
 	check.truthy(stub.find(narrow, "main.body.detail.tabs"), "over the same views")
 	local text = stub.text({ narrow.main, narrow.dock })
 	check.truthy(has(text, "Relay"), "a bot whose definition does not validate is listed by its name")
@@ -738,20 +823,6 @@ do
 	check.truthy(has(view_text(h, pane), "Everything is paused"), "and the head row says so")
 	crew.event(pane, { ev = "action", id = "main.head.end.pause-all", act = "pause-all" }, h.cx)
 	check.eq(h.state().paused, false, "the button resumes")
-
-	-- The conversation's height follows the pane's rows.
-	world.files["/data/bots/atlas/chat.jsonl"] = encode({ at = world.now - 60, kind = "owner", text = "Hello" }) .. "\n"
-	local reloaded = stub.host(ROOT, world)
-	reloaded.tick()
-	local again = reloaded.blocks.crew.init(reloaded.cx, {}, { selected = "atlas" })
-	local tall = stub.find(reloaded.blocks.crew.view(again, reloaded.cx), "main.body.detail.chat")
-	reloaded.cx.rows = 30
-	local short = stub.find(reloaded.blocks.crew.view(again, reloaded.cx), "main.body.detail.chat")
-	local function lines(node: any): number
-		return tonumber(string.match(node.p.max.h, "^(%d+)lines$")) :: number
-	end
-	check.truthy(lines(tall) > lines(short), "a taller pane gives the conversation more lines")
-	check.truthy(lines(short) >= 6, "and a short one still a few")
 end
 
 ---------------------------------------------------------------------------
