@@ -63,7 +63,8 @@ loading, a block type is missing, a helper does not start or the pane stays empt
   an element), or the next step and the next `shot` may come too early.
 - `tests/smoke.json` (optional) gives the run an environment and a command to run afterwards. `boxes` uses
   both: its helper gets a port of its own, and is stopped once the scenario ended. `todo-jira` uses it to run
-  its backend over a made-up Jira.
+  its backend over a made-up Jira, `hafiza` to open a sample vault. `{repo}` in a value is this repository's
+  folder.
 - Where two plugins meet, a scenario runs them together: `boxes/tests/withbots.txt` picks a bot for a box,
   writes to it and opens it in the Bots pane. `plugins load` replaces what was loaded before, so name the
   other plugin under `"with"` in `tests/smoke.json`: for the run the script copies them side by side into
@@ -73,7 +74,9 @@ loading, a block type is missing, a helper does not start or the pane stays empt
 - A headless Tern keeps a loaded plugin's data in a scratch folder of its own and does not empty it between
   runs; the script empties it before each plugin's run, so a scenario always starts from no saved state.
 - A `shot <name>` step writes a picture of the window (`<temp>/tern-plugins-scenes/<plugin>/shots/`): look at
-  it after a change to a pane. The READMEs' screenshots are such shots over the plugins' sample data.
+  it after a change to a pane. The READMEs' pictures (`<plugin>/docs/`) are such shots over the plugins' sample
+  data, some cut to what matters; only `omp-usage`, which has no scenario, was shot by hand over made-up
+  accounts. The repository is public: look for a real name, path or account before a picture goes in.
 - A headless Tern draws on the CPU; a plugin takes a minute or two.
 
 ## Rules that keep it cheap

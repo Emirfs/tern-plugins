@@ -1,0 +1,13 @@
+# The pane over made-up threads (sample_store.py writes them before the plugin loads): a held pair on top, its
+# messages below. No agent runs here, so nothing is delivered.
+size 1200 860
+ready
+run "python -B talk/tests/sample_store.py"
+plugins load talk
+plugins run plugin.talk.open
+zoom
+plugins expect "1 held: r lets the selected one go on"
+plugins expect "The image arrives and its hash matches."
+plugins expect "Talk held this conversation"
+wait 400
+shot threads

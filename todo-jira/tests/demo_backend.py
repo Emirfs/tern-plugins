@@ -26,8 +26,9 @@ fake_jira.PROJECTS.update({"DEMO": "Thermostat firmware", "OPS": "Operations"})
 
 FLOW = {"1": [("11", "Start", "3")], "3": [("21", "Send to review", "5"), ("22", "Stop", "1")],
         "5": [("31", "Approve", "9"), ("32", "Rework", "3")], "9": [("41", "Reopen", "3")]}
-# Where an agent could work, for the picker of Hand to agent: folders made beside the issues, and a made-up
-# GitHub account. Nothing is cloned and `gh` is never started.
+# Where an agent could work, for the picker of Hand to agent: folders made beside the issues, shown as if they
+# were under C:/work so that no picture names a real folder, and a made-up GitHub account. Nothing is cloned and
+# `gh` is never started.
 CLONES = ("example/thermostat", "example/bench-tools", "example/release-notes")
 GITHUB = [dict(name="example/thermostat", about="Firmware of the room thermostat", private=True),
           dict(name="example/ota-server", about="Serves firmware images to the boards", private=True),
@@ -38,7 +39,9 @@ def make_places(root):
     for repo in CLONES:
         (root / repo / ".git").mkdir(parents=True, exist_ok=True)
         (root / repo / ".git/config").write_text(f'[remote "origin"]\n\turl = https://github.com/{repo}.git\n', encoding="utf-8")
+    scan = backend.places.folders
     backend.places.roots = lambda given: [root]
+    backend.places.folders = lambda under: [dict(f, path=f["path"].replace(root.as_posix(), "C:/work")) for f in scan(under)]
     backend.places.projects = lambda: GITHUB
 
     def refuse(repo, folder):

@@ -14,7 +14,8 @@
 --
 -- A plugin whose scenarios need it can ship `tests/smoke.json`: `{"env": {NAME: value}, "after": [program,
 -- argument…], "with": [plugin…]}`. `env` is added to Tern's environment (and so to every program the plugin
--- starts); `after` runs once the scenarios ended, with the same environment, to stop what they left running;
+-- starts), `{repo}` in a value being this repository's folder; `after` runs once the scenarios ended, with the
+-- same environment, to stop what they left running;
 -- `with` names the other plugins of this repository a scenario needs beside its own. `plugins load` replaces
 -- what was loaded before, so for the length of the run `.scenes/<plugin>/` holds a copy of them all as one
 -- plugins folder, and such a scenario loads that (`plugins load .scenes/boxes`). Their saved state is emptied
@@ -29,6 +30,8 @@ local serde = require("@lune/serde")
 local Repo = require("./lib/repo")
 
 local report = Repo.report()
+-- The current folder with forward slashes and no slash at its end; `%` doubled, as it goes into a `gsub`.
+local REPO = string.gsub(string.gsub(string.gsub(process.cwd, "\\", "/"), "/$", ""), "%%", "%%%%")
 -- Each plugin gets a folder of its own under this one, emptied when its run starts: two runs for two plugins
 -- at once do not touch each other's files.
 local scratch = process.env.TEMP or process.env.TMPDIR or "/tmp"
@@ -53,6 +56,9 @@ for _, plugin in Repo.plugins(process.args) do
 	local setup: { env: { [string]: string }?, after: { string }?, with: { string }? } = {}
 	if fs.isFile(`{plugin}/tests/smoke.json`) then
 		setup = serde.decode("json", fs.readFile(`{plugin}/tests/smoke.json`))
+	end
+	for name, value in setup.env or {} do
+		(setup.env :: { [string]: string })[name] = string.gsub(value, "{repo}", REPO)
 	end
 	local own = `{temp}/{plugin}`
 	-- The others are where `plugins load` keeps a package's data: this plugin's, and that of each plugin a

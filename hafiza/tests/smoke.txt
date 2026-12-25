@@ -1,6 +1,19 @@
-# The search command opens the pane with its query line, in a headless Tern:
-# lune run scripts/scenes.luau hafiza
-# smoke.json points the pane at a folder that is no vault, so the run never reads real notes.
+# The pane over a made-up vault (tests/vault, which smoke.json names, so the run never reads real notes), in a
+# headless Tern: lune run scripts/scenes.luau hafiza
 size 1200 760
+plugins run plugin.hafiza.open
+zoom
+# What agents propose, the picked suggestion, and today's note.
+plugins expect "3 suggestions pending"
+plugins expect "every block is verified before it is written to flash"
+plugins expect "Power-cut test during a block write"
+wait 400
+shot inbox
+# The search command puts the open pane in its query line.
 plugins run plugin.hafiza.search
 plugins expect "Search the vault"
+type "ota"
+key Enter
+plugins expect "5 notes for"
+wait 400
+shot search

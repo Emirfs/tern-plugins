@@ -1,0 +1,41 @@
+# A box and two bots side by side in one tab: Open beside (v) in the Boxes and the Bots pane, then the panes with
+# the lists closed. Both plugins and their made-up data as in withbots.txt; nothing is written to a bot.
+# A new pane takes the keys a moment after it opened: `wait` before the first of them.
+size 1800 820
+ready
+run "bun boxes/tests/fake_boxd.ts scene withbots"
+plugins load .scenes/boxes
+plugins run plugin.bots.open
+plugins expect "it is ready to merge"
+# Only bots and boxes in the tab: it shares its width evenly from here on.
+focus left
+close
+plugins run plugin.boxes.open
+plugins expect "2 of 3 online"
+# The box alone, on its chat first, then on its status.
+type "v"
+wait 1500
+plugins expect "No bot looks after Bench yet"
+key Shift+Tab
+plugins expect "Recent events"
+# A bot alone, then another one picked in that pane.
+plugins run plugin.bots.open
+plugins expect "Pause everything"
+type "v"
+wait 1500
+key ArrowDown
+key ArrowDown
+plugins expect "Everything else on the checklist is done."
+plugins run plugin.bots.open
+plugins expect "Pause everything"
+type "v"
+wait 1500
+plugins run plugin.bots.open
+plugins expect "Pause everything"
+close
+plugins run plugin.boxes.open
+plugins expect "2 of 3 online"
+close
+equalize
+wait 1500
+shot beside
