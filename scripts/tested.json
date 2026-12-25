@@ -1,6 +1,6 @@
 {
   "bun": "1.4.5",
-  "omp": "omp/19.8.11",
+  "omp": "omp/19.8.14",
   "python": "Python 3.13.17",
-  "tern": "tern 1.0.2 (2d7f515)"
+  "tern": "tern 1.0.4 (9f6b5a5)"
 }
