@@ -114,7 +114,8 @@ issues as cards, the backlog folded under them, and nothing that is not yours.
   one.
 - The same issues are kept on Tern's own `~/TODO.md` board; edits there (title, due date, lane) go back to
   Jira only through **Changes**, one field at a time.
-- **Hand to agent** starts a Tern agent in a folder you pick, with a brief built from the card.
+- **Hand to agent** starts a Tern agent on the card, in a folder of yours or in a GitHub project it clones first,
+  with a brief built from the card and a line of your own.
 - Agents read and write Jira through five tools, only on cards assigned to you. `agent_writes: "refuse"`
   turns their writes off.
 - Every write, yours and the agents', is logged with how to take it back; **Undo** on a row does it, once.

@@ -9,7 +9,7 @@
 -- Send to Jira and Fill, the agents' MCP tools), each with Undo after a question that says what will change.
 --
 -- "Hand to agent" is asked of the window half with a link (`tern-todo-jira:hand/<KEY>`) opened in the window
--- the click or key came from: the folder picker and `cx.agents:start` exist only there.
+-- the click or key came from: the picker of where it works and `cx.agents:start` exist only there.
 
 local activity = require("./lib/activity")
 local Board = require("./lib/board")
@@ -29,6 +29,9 @@ local NAV = "main.nav"
 local FILTER = "main.head.end.filter"
 local PROJECT = "main.head.end.project"
 local BACKLOG = "main.board.backlog"
+-- How wide a column gets, and the room between two, in character cells: a wider pane has the board in its middle.
+local COLUMN_W = 46
+local GAP_W = 2
 local STATUS = "layer.issue.facts.status"
 local DRAFT = "layer.issue.draft"
 
@@ -558,7 +561,7 @@ local function board_view(state: State, columns: { Board.Placed }): Node
 			table.insert(cards, card(state, issue, columns))
 		end
 		table.insert(lanes, ui.node("col", {
-			key = "c" .. i, role = "todo-jira.column", grow = 1, basis = 0, min = { w = "22ch" }, max = { w = "46ch" }, gap = "sm", drop = "move",
+			key = "c" .. i, role = "todo-jira.column", grow = 1, basis = 0, min = { w = "22ch" }, gap = "sm", drop = "move",
 		}, {
 			ui.node("text", {
 				key = "name", role = "todo-jira.column-name",
@@ -585,7 +588,9 @@ local function board_view(state: State, columns: { Board.Placed }): Node
 			}, items),
 		}))
 	end
-	return ui.node("col", { key = "board", gap = "md" }, children)
+	return ui.node("col", {
+		key = "board", role = "todo-jira.board", gap = "md", max = { w = `{#columns * (COLUMN_W + GAP_W) - GAP_W}ch` },
+	}, children)
 end
 
 -- The board's place while there is none to show: reading, an error, or nothing assigned.
@@ -741,6 +746,10 @@ local function issue_sheet(state: State): Node?
 		fact("Created", { ui.span(issue.created, "mono") })
 	end
 	fact("Updated", { ui.span(issue.updated, "mono") })
+	local folder = hand.last(tern.kv.get("folders"), issue.key)
+	if folder then
+		fact("Agent folder", { ui.span(folder, "mono") })
+	end
 
 	local children: { Node } = {
 		ui.button("", { key = "end", size = "sm", variant = "quiet", icon = "x", title = "Close", keys = { "esc" }, actions = { click = "close" } }),

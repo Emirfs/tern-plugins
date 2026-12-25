@@ -26,6 +26,26 @@ fake_jira.PROJECTS.update({"DEMO": "Thermostat firmware", "OPS": "Operations"})
 
 FLOW = {"1": [("11", "Start", "3")], "3": [("21", "Send to review", "5"), ("22", "Stop", "1")],
         "5": [("31", "Approve", "9"), ("32", "Rework", "3")], "9": [("41", "Reopen", "3")]}
+# Where an agent could work, for the picker of Hand to agent: folders made beside the issues, and a made-up
+# GitHub account. Nothing is cloned and `gh` is never started.
+CLONES = ("example/thermostat", "example/bench-tools", "example/release-notes")
+GITHUB = [dict(name="example/thermostat", about="Firmware of the room thermostat", private=True),
+          dict(name="example/ota-server", about="Serves firmware images to the boards", private=True),
+          dict(name="example/display-fonts", about="Bitmap fonts for the display", private=False)]
+
+
+def make_places(root):
+    for repo in CLONES:
+        (root / repo / ".git").mkdir(parents=True, exist_ok=True)
+        (root / repo / ".git/config").write_text(f'[remote "origin"]\n\turl = https://github.com/{repo}.git\n', encoding="utf-8")
+    backend.places.roots = lambda given: [root]
+    backend.places.projects = lambda: GITHUB
+
+    def refuse(repo, folder):
+        raise backend.places.PlaceError("The sample account clones nothing.")
+    backend.places.clone = refuse
+
+
 BOARD = dict(id=7, name="DEMO board", type="scrum", project="DEMO",
              columns=[("To Do", ["1"]), ("In Progress", ["3"]), ("In Review", ["5"]), ("Done", ["9"])],
              sprints={31: dict(name="Sprint 12", startDate="2026-12-14T08:00:00.000Z", endDate="2026-12-28T08:00:00.000Z",
@@ -76,6 +96,7 @@ def main():
     data = backend.data_dir()
     data.mkdir(parents=True, exist_ok=True)
     os.environ["TERN_HAFIZA_DIR"] = str(data / "vault")
+    make_places(data / "projects")
     kept = data / "demo-jira.json"
     with open(data / "demo-jira.lock", "a+b") as lock:
         activity._lock(lock)

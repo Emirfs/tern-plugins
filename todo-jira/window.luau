@@ -27,10 +27,10 @@ local function setBusy(on: boolean)
 	busyUntil = if on then tern.now() + BUSY_MS else 0
 end
 
-local function backend(cx: WindowCx, data: any, cb: (WindowCx, any, string?) -> ())
+local function backend(cx: WindowCx, data: any, cb: (WindowCx, any, string?) -> (), timeout: number?)
 	local ok, err = pcall(function()
 		tern.process.run(runner.argv(), {
-			cwd = tern.plugin.dir, timeout_ms = runner.TIMEOUT_MS, stdin = tern.json.encode(data), env = runner.env(),
+			cwd = tern.plugin.dir, timeout_ms = timeout or runner.TIMEOUT_MS, stdin = tern.json.encode(data), env = runner.env(),
 		}, function(result: ProcessResult, fresh: WindowCx?)
 			if not fresh then return end
 			local reply, why = runner.decode(result)
@@ -297,10 +297,14 @@ local function preview(cx: WindowCx, memoryOnly: boolean)
 	end)
 end
 
--- Hand to agent: a Tern agent block starts in a folder the user picks, with a brief built from the card as Jira
--- has it now. The folder is remembered per Jira project (kv `folders`).
-local function startAgent(cx: WindowCx, key: string, folder: string)
-	backend(cx, {op = "brief", key = key, folder = folder}, function(fresh, data, err)
+-- Hand to agent: the user picks where the agent works (a folder here, or a GitHub project, cloned first) and adds
+-- what the card does not say; a Tern agent block starts there with a brief built from the card as Jira has it
+-- now. The folder is remembered for the card and its Jira project (kv `folders`), the account's GitHub projects
+-- as they were read last (kv `github`), so the picker does not wait for GitHub.
+local CLONE_MS = 10 * 60 * 1000
+
+local function startAgent(cx: WindowCx, key: string, folder: string, note: string)
+	backend(cx, {op = "brief", key = key, folder = folder, note = note}, function(fresh, data, err)
 		if err then fresh:toast("error", `Could not read {key} for the agent`, err); return end
 		-- `start` raises when no agent can open (no agent command set up, an unusable folder).
 		local ok, why = pcall(function() fresh.agents:start({prompt = data.brief, cwd = folder}) end)
@@ -310,32 +314,78 @@ local function startAgent(cx: WindowCx, key: string, folder: string)
 	end)
 end
 
-local function askFolder(cx: WindowCx, key: string, value: string?)
+local function askNote(cx: WindowCx, key: string, cb: (WindowCx, string) -> ())
 	cx:prompt({
-		value = value, placeholder = `Folder the agent works in for {key} (~ is the home folder)`,
-		icon = "folder", action = "start the agent",
+		placeholder = `{key} · what should the agent do? (optional)`, icon = "message", action = "start the agent",
 	}):next(function(text, _, fresh)
-		if not fresh or not text then return end
-		local folder = hand.clean(text)
-		if folder ~= "" then startAgent(fresh, key, folder) end
+		if fresh and text then cb(fresh, text) end
+	end)
+end
+
+local function workIn(cx: WindowCx, key: string, folder: string)
+	askNote(cx, key, function(fresh, note) startAgent(fresh, key, folder, note) end)
+end
+
+local function workOn(cx: WindowCx, key: string, places: hand.Places, repo: string)
+	local here = hand.here(places, repo)
+	if here then workIn(cx, key, here); return end
+	cx:prompt({
+		value = hand.clone_to(places, repo), placeholder = `Folder to clone {repo} into`, icon = "download", action = "clone it here",
+	}):next(function(text, _, fresh)
+		local folder = hand.clean(text or "")
+		if not fresh or folder == "" then return end
+		askNote(fresh, key, function(current, note)
+			current:toast("info", `Cloning {repo}; the agent starts when it is here`, folder)
+			backend(current, {op = "clone", repo = repo, folder = folder}, function(last, data, err)
+				if err then last:toast("error", `Could not clone {repo}`, err) else startAgent(last, key, data.folder, note) end
+			end, CLONE_MS)
+		end)
+	end)
+end
+
+local function askPlace(cx: WindowCx, key: string, places: hand.Places)
+	cx:prompt({
+		placeholder = "Folder, owner/name or GitHub address", icon = "folder-open", action = "work there",
+	}):next(function(text, _, fresh)
+		if not fresh then return end
+		local folder, repo = hand.typed(text or "")
+		if folder then workIn(fresh, key, folder) elseif repo then workOn(fresh, key, places, repo) end
+	end)
+end
+
+local function pickPlace(cx: WindowCx, key: string, places: hand.Places, repos: {hand.Repo}, why: string?)
+	pick(cx, `{key} · where the agent works`, hand.rows(tern.kv.get("folders"), key, places, repos, why) :: any, function(fresh, row)
+		if row.folder then
+			workIn(fresh, key, row.folder)
+		elseif row.repo then
+			workOn(fresh, key, places, row.repo)
+		elseif row.why then
+			fresh:toast("error", row.label, row.why)
+		else
+			askPlace(fresh, key, places)
+		end
+	end)
+end
+
+local function readGithub(cx: WindowCx, cb: (WindowCx, {hand.Repo}?, string?) -> ())
+	backend(cx, {op = "github"}, function(fresh, repos, err)
+		if not err then tern.kv.set("github", repos) end
+		cb(fresh, repos, err)
 	end)
 end
 
 local function handTo(cx: WindowCx, key: string)
-	local stored = tern.kv.get("folders")
-	local known = hand.folders(stored, key)
-	if #known == 0 then askFolder(cx, key, nil); return end
-	local last = hand.last(stored, key)
-	local rows: {PickItem} = {}
-	for _, folder in known do
-		table.insert(rows, {
-			label = folder, icon = "folder", folder = folder, current = folder == last,
-			detail = if folder == last then `last used for {hand.project(key)}` else nil,
-		})
-	end
-	table.insert(rows, {label = "Another folder…", icon = "folder-open"})
-	pick(cx, `{key} · folder the agent works in`, rows, function(fresh, row)
-		if row.folder then startAgent(fresh, key, row.folder) else askFolder(fresh, key, last) end
+	backend(cx, {op = "places"}, function(fresh, places, err)
+		if err then fresh:toast("error", "Could not read the project folders", err); return end
+		local kept = tern.kv.get("github")
+		if type(kept) == "table" then
+			pickPlace(fresh, key, places, kept, nil)
+			-- For the next time: a project made since the last read.
+			readGithub(fresh, function(_, _, _) end)
+		else
+			fresh:toast("info", "Reading your GitHub projects…")
+			readGithub(fresh, function(current, repos, why) pickPlace(current, key, places, repos or {}, why) end)
+		end
 	end)
 end
 

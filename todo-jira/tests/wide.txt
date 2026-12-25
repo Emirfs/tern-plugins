@@ -1,0 +1,19 @@
+# The pane across a whole screen: the board stands in its middle. Then Hand to agent, up to the question before
+# the agent starts (a headless Tern would start it for real): the folders and the GitHub account are made up too.
+size 2400 900
+plugins run plugin.todo-jira.board
+plugins expect "Sprint 12"
+plugins expect "read "
+zoom
+shot wide
+# Where the agent works: three folders, two GitHub projects that are not among them, and any other place.
+type "h"
+expect-node "#pick [role='option']:nth-of-type(6)"
+shot hand
+# The last row but one is a project to clone: into which folder is asked, then what the agent should do.
+picker up 2
+picker enter
+shot hand-clone
+picker enter
+shot hand-note
+picker esc

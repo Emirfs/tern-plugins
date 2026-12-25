@@ -15,6 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import activity
 from brief import issue_brief
+import places
 import vault
 
 PLUGIN = "todo-jira"
@@ -902,6 +903,14 @@ def dispatch(data):
         drafts, written = vault.sync(issues)
         warning = vault.commit(written, f"docs(jira): sync {len(written)} card notes from Jira")
         return {"drafts": drafts, "warning": warning, "vault": str(vault.root())}
+    if op == "places":
+        # Where an agent can work: the project folders on this computer, and the folders they are kept in.
+        roots = places.roots(config().get("roots"))
+        return {"roots": [r.as_posix() for r in roots], "folders": places.folders(roots)}
+    if op == "github":
+        return places.projects()
+    if op == "clone":
+        return {"folder": places.clone(data["repo"], data["folder"])}
     jira = Jira()
     if op == "assigned":
         return jira.assigned()
@@ -928,8 +937,9 @@ def dispatch(data):
     if op == "brief":
         # What an agent handed this card starts from: the card as Jira has it now, not the board's one-line title.
         found = jira.read(data["key"])
+        folder = data.get("folder") or ""
         return {"key": found["key"], "title": found["summary"],
-                "brief": issue_brief(found, data.get("folder") or "", agent_writes())}
+                "brief": issue_brief(found, folder, agent_writes(), places.project_of(folder), data.get("note") or "")}
     if op == "transitions":
         issue = jira.owned(data)
         if issue["status"] != data["before"]:
@@ -949,7 +959,7 @@ def dispatch(data):
 def main():
     try:
         print(json.dumps({"data": dispatch(json.load(sys.stdin))}, ensure_ascii=True))
-    except UserError as exc:
+    except (UserError, places.PlaceError) as exc:
         print(json.dumps({"error": str(exc)}))
     except (ValueError, TypeError, KeyError, OSError) as exc:
         print(json.dumps({"error": f"Todo · Jira: could not read the data ({type(exc).__name__})."}))

@@ -323,6 +323,17 @@ class BriefTests(DataDirCase):
         self.assertNotIn("Authorization", text)
         self.assertEqual(jira.writes, [])
 
+    def test_brief_names_the_github_project_and_what_the_owner_asks(self):
+        clone = self.data / "thermostat"
+        for args in (["init", "-q", str(clone)], ["-C", str(clone), "remote", "add", "origin", "git@github.com:acme/thermostat.git"]):
+            subprocess.run(["git", *args], check=True)
+        (clone / "src").mkdir()
+        with mock.patch.object(backend, "Jira", lambda: IssueServer(self.data)):
+            text = backend.dispatch({"op": "brief", "key": "TASK-15", "folder": str(clone / "src"), "note": " Only find the cause. "})["brief"]
+        self.assertIn("the GitHub project acme/thermostat (https://github.com/acme/thermostat)", text)
+        self.assertIn("## What the owner asks\nOnly find the cause.\n", text)
+        self.assertLess(text.index("Only find the cause."), text.index("## Description"))
+
     def test_brief_is_refused_for_a_card_of_someone_else(self):
         jira = IssueServer(self.data)
         with mock.patch.object(backend, "Jira", lambda: jira), self.assertRaisesRegex(UserError, "not among the Jira issues assigned"):

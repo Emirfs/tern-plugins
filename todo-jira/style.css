@@ -1,6 +1,12 @@
 /* The Jira board's own shapes: a column is a faint well, a card a raised face on it, as on Jira's board.
    Everything else is drawn by Tern's kinds. Colours come from the theme. */
 
+/* A pane wider than the columns get has the board in its middle, its sprint line and backlog as wide as it. */
+.sf-main[data-surface='plugin.todo-jira.board'] [data-role='todo-jira.board'] {
+	width: 100%;
+	margin-inline: auto;
+}
+
 /* More columns than the pane is wide: the board scrolls sideways, as Jira's does. */
 .sf-main[data-surface='plugin.todo-jira.board'] [data-role='todo-jira.columns'] {
 	overflow-x: auto;

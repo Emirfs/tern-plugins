@@ -11,15 +11,20 @@ def cut(text, limit):
     return text[:limit] + "\n…(cut; the rest is in Jira)" if len(text) > limit else text
 
 
-def issue_brief(issue, folder, writes):
+def issue_brief(issue, folder, writes, github="", note=""):
     """`issue`: key, summary, url, status, issueType, priority, description (Markdown) and comments, oldest
-    first, each with author, created and body. `writes`: whether the owner lets agents write to Jira."""
+    first, each with author, created and body. `writes`: whether the owner lets agents write to Jira. `github`:
+    the "owner/name" the folder is a clone of. `note`: what the owner typed for the agent."""
     key = issue["key"]
     meta = " · ".join(part for part in (issue["status"], issue["issueType"], issue.get("priority")) if part)
     comments = issue["comments"][-COMMENTS:]
     lines = [f"Jira issue {key} is yours to work on: {issue['summary']}", f"{issue['url']} · {meta}"]
     if folder:
         lines.append(f"Work in this folder: {folder}")
+    if github:
+        lines.append(f"It is a clone of the GitHub project {github} (https://github.com/{github}) and may be behind it.")
+    if note.strip():
+        lines += ["", "## What the owner asks", note.strip()]
     lines += ["", "## Description", cut(issue["description"].strip(), DESCRIPTION_MAX) or "(no description)"]
     more = len(issue["comments"]) > len(comments)
     lines += ["", "## Comments" + (f" (the latest {len(comments)} of {len(issue['comments'])})" if more else ""),

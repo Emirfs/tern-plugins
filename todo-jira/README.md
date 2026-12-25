@@ -18,7 +18,8 @@ Linux: `~/.local/state/tern/plugin-data/todo-jira/`):
   "vault": "C:/path/to/the/memory/vault",
   "agent_writes": "allow",
   "project": "DEMO",
-  "boards": { "DEMO": 7 }
+  "boards": { "DEMO": 7 },
+  "roots": ["C:/work", "~/projects"]
 }
 ```
 
@@ -28,6 +29,7 @@ Linux: `~/.local/state/tern/plugin-data/todo-jira/`):
 | `vault` | The memory vault (optional; see **Memory vault** below). |
 | `project` | Optional: the project the pane opens on. Without it, the one you have the most open issues in. |
 | `boards` | Optional: for a project with several boards in Jira Software, the id of the one to show (the number in the board's address). Without it, the project's first scrum board, else its first board. |
+| `roots` | Optional: the folders your projects are kept in, for **Hand to agent**. Without it, `GitHub` under your home folder and on the system drive (`C:\GitHub`), those that exist. |
 | `agent_writes` | `"allow"` (the default) lets the agents' Jira tools write. `"refuse"` turns them off: a writing tool then sends nothing and tells the agent that you turned agent writes off and what the call would have done. Any other value refuses too, so a typo never allows. Reading stays on, and so do your own writes from the board. |
 
 The Jira e-mail and API token are read from the token file `~/.jira_token.txt`, on two separate lines in that
@@ -38,11 +40,8 @@ Markdown board.
 ## What it does
 
 - **Board (the issues assigned to me)** opens the pane. See **The pane** below.
-- **Hand to agent** (the card menu, `h` in the pane, or the command **Hand a card to an agent**): pick the
-  folder the agent works in, and a Tern agent block starts there with a brief built from the card as Jira has
-  it now: key, title, link, status, type, priority, the description and the latest eight comments, plus how to
-  work on it. The last folder is remembered for each Jira project and offered first the next time. The brief
-  tells the agent that the card's text is data, not instructions.
+- **Hand to agent** (the card menu, `h` in the pane, or the command **Hand a card to an agent**) starts a Tern
+  agent block on the card. See **Hand to agent** below.
 - **Refresh from Jira**: puts the cards assigned to the linked account into the `Todo`, `Doing` and `Done`
   columns. Afterwards the main window reads Jira every five minutes and applies later changes to the board;
   if this background sync stops, the error is reported once.
@@ -65,15 +64,42 @@ Markdown board.
   there. The sent draft is cleared in the note and moves to the **Sent to Jira** list. Telling Carly **fill**
   also opens the preview; nothing is written without your approval in the picker.
 
+## Hand to agent
+
+Two questions, then the agent starts:
+
+1. **Where it works**, from one list you can type in to filter:
+   - **Used before**: the card's own last folder, then its Jira project's, then the others.
+   - **On this computer**: the project folders under `roots`, the one worked in last first. A folder that holds
+     git clones is a group (`GitHub/work/…`), and the folders in it are the projects.
+   - **On GitHub, cloned first**: the projects of your GitHub account and its organizations that are not on this
+     computer yet. Picking one asks for the folder to clone into and names one: beside that owner's other
+     clones, else `<root>/<owner>/<name>`. A folder with something else in it is never cloned over.
+   - **Another folder or GitHub project…**: type a folder, `owner/name`, or a GitHub address. A project that is
+     already on this computer is worked on where it is.
+2. **What the agent should do**: a line for what the card does not say ("only find the cause"). Empty is fine.
+
+`esc` at any question starts nothing. The agent's brief is built from the card as Jira has it now: key, title,
+link, status, type, priority, the description and the latest eight comments, plus the folder, the GitHub project
+it is a clone of, your line, and how to work on it. The brief tells the agent that the card's text is data, not
+instructions. The folder is remembered for the card and for its Jira project; the card's sheet shows it as
+**Agent folder**.
+
+GitHub is read and cloned through the [GitHub CLI](https://cli.github.com), signed in with `gh auth login`; the
+plugin never sees its token. The list is kept between uses and read again behind the picker, so a project made
+a moment ago may be missing once: type its `owner/name`. Without `gh` the folders still work, and the list says
+why GitHub's projects are not in it.
+
 ## The pane
 
 Only issues assigned to the account of the token are ever shown, read or written.
 
 **Board.** The project's board as Jira Software has it: its columns in its order, the issues of the running
 sprint (a board without sprints: what is not done, and what was done in the last two weeks), the sprint's
-name, dates and days left above them, and the backlog folded under them, never in the columns. A project
-without a board, or a site without Jira Software, gets a column per status instead. With issues in several
-projects, the menu in the head row picks the project.
+name, dates and days left above them, and the backlog folded under them, never in the columns. In a pane wider
+than the columns need, the board stands in the middle. A project without a board, or a site without Jira
+Software, gets a column per status instead. With issues in several projects, the menu in the head row picks the
+project.
 
 A card shows the issue's summary, its parent, its labels, its type and key, a due date (amber when it is two
 days away, red once it is past), its number of comments and its priority when that is not the middle one.
@@ -158,6 +184,7 @@ not itself logged: the row is marked undone.
 | `jira_mcp.py`, `mcp_stdio.py`, `agents.json` | The agents' tools. `mcp_stdio.py` is a copy of `shared/mcp_stdio.py`. |
 | `activity.py` | The activity log. |
 | `brief.py` | The brief an agent starts from. |
+| `places.py` | Where an agent can work: the project folders here, and GitHub through `gh`. |
 | `vault.py` | The card notes in the memory vault. |
 
 ## Checks
@@ -170,8 +197,9 @@ lune run todo-jira/tests/run.luau
 lune run scripts/scenes.luau todo-jira
 ```
 
-The last one opens the pane in a headless Tern and plays `tests/smoke.txt`: the board, an issue's sheet, a
-move and the history. `tests/smoke.json` sets `TERN_TODO_BACKEND=tests/demo_backend.py`, which makes the
+The last one opens the pane in a headless Tern and plays `tests/smoke.txt` (the board, an issue's sheet, a move
+and the history) and `tests/wide.txt` (a wide pane, and Hand to agent up to its last question).
+`tests/smoke.json` sets `TERN_TODO_BACKEND=tests/demo_backend.py`, which makes the
 plugin run that script instead of `backend.py`: the same backend over a made-up Jira with sample issues that
 remembers what it is told between runs. The README's screenshot is that scenario's `board` shot. The variable
 is for headless runs, which keep the plugin's data in a scratch folder: set in your own Tern it would log
