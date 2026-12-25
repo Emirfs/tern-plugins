@@ -187,6 +187,8 @@ export type Pane = {
 	selected: string?,
 	-- A box to select once the state names it (a launch argument, `open(box)`).
 	want: string?,
+	-- Shows the selected box and nothing of the others: a pane opened beside another one.
+	alone: boolean?,
 	view: string,
 	-- The text field that has the keys: "filter", "command", "find", "draft" or "form".
 	focus: string?,

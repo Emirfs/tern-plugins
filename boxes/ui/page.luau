@@ -3,7 +3,6 @@
 -- the selected box's header and tabs, the states with nothing to show, the dock and the sheets over the pane.
 
 local Bot = require("../lib/bot")
-local Chat = require("./chat")
 local Kit = require("./kit")
 local Line = require("../lib/line")
 local Model = require("../lib/model")
@@ -21,13 +20,16 @@ Page.ADD = {
 	{ id = "do=add-known", label = "Box with its id and key…", icon = "key", detail = "A board that was flashed already" },
 } :: { any }
 
-function Page.more(device: Model.Device): { any }
+function Page.more(device: Model.Device, alone: boolean): { any }
 	return {
 		{ id = "do=rename", label = "Rename…", icon = "pen", keys = { "n" } },
 		{ id = "do=aliases", label = "Other names…", icon = "tag" },
 		{ id = "do=board", label = "Board type…", icon = "cpu" },
 		{ id = "do=link", label = if device.port then `Serial port ({device.port})…` else "Link a serial port…", icon = "plug" },
 		"-",
+		if alone
+			then { id = "do=show-all", label = "Show every box here", icon = "box" } :: any
+			else { id = "do=beside", label = "Open beside", icon = "columns", keys = { "v" } },
 		{ id = "do=copy-id", label = "Copy id", icon = "copy" },
 		{ id = "do=open-folder", label = "Open home folder", icon = "folder-open", disabled = if device.home then false else "It has no home folder yet." },
 		"-",
@@ -156,8 +158,8 @@ end
 function Page.side(c: Kit.Ctx): Node
 	local items: { Node } = {}
 	for _, device in c.shown do
+		-- The state's colour is the dot on the box's mark.
 		local line = View.status_sentence(device, c.now)
-		local mood = View.mood(device)
 		local row: { Node } = {
 			mark(device, "md", "mark"),
 			ui.node("col", { key = "text", gap = "none", grow = 1, min = { w = "26ch" } }, {
@@ -166,19 +168,19 @@ function Page.side(c: Kit.Ctx): Node
 					key = "line",
 					wrap = "none",
 					truncate = "end",
-					spans = { ui.span(line, if mood == "fault" then "error" elseif mood == "work" then "accent" else "muted") },
+					spans = { ui.span(line, "muted") },
 				}),
 			}),
 		}
 		if #device.faults > 0 then
-			table.insert(row, with(ui.badge(if #device.faults == 1 then device.faults[1].code else `{#device.faults} faults`, "error"), { key = "faults" }))
+			table.insert(row, with(ui.badge(if #device.faults == 1 then device.faults[1].code else `{#device.faults} faults`, "muted"), { key = "faults" }))
 		end
 		table.insert(items, ui.node("item", { key = device.id, label = device.label, title = device.id, role = "boxes.box" }, {
 			ui.node("row", { key = "row", gap = "md", align = "center" }, row),
 		}))
 	end
 	local selected = if c.device then "main.body.side.boxes." .. c.device.id else nil
-	return ui.node("col", { key = "side", gap = "sm", min = { w = "36ch" }, max = { w = "42ch" }, basis = 0.22 }, {
+	return ui.node("col", { key = "side", gap = "sm", role = "boxes.side", min = { w = "44ch" }, max = { w = "44ch" }, basis = "content" }, {
 		ui.node("input", {
 			key = "filter",
 			text = c.pane.filter.text,
@@ -210,7 +212,7 @@ function Page.box_head(c: Kit.Ctx, device: Model.Device): Node
 		if i > 1 then
 			table.insert(status, ui.span("  ·  ", "dim"))
 		end
-		table.insert(status, ui.span(part.text, if part.tone == "" then "muted" else part.tone))
+		table.insert(status, ui.span(part.text, "muted"))
 	end
 	local home: { Span | string }
 	if device.home then
@@ -226,6 +228,16 @@ function Page.box_head(c: Kit.Ctx, device: Model.Device): Node
 		end
 		table.insert(right, ui.node("select", { key = "pick", variant = "field", value = device.id, options = options, title = "Pick a box (↑ ↓)" }))
 	end
+	if not c.pane.alone then
+		table.insert(right, ui.button(if c.wide then "Open beside" else "", {
+			key = "beside",
+			variant = "quiet",
+			icon = "columns",
+			keys = { "v" },
+			title = "Open this box alone in a pane beside this one",
+			actions = { click = "do=beside" },
+		}))
+	end
 	local open, active = menu_state(c, "more")
 	table.insert(right, ui.node("menu", {
 		key = "more",
@@ -235,7 +247,7 @@ function Page.box_head(c: Kit.Ctx, device: Model.Device): Node
 		title = `Rename, board, serial port, remove (m)`,
 		open = open,
 		active = active,
-		items = Page.more(device),
+		items = Page.more(device, c.pane.alone == true),
 	}))
 	return ui.node("row", { key = "top", justify = "between", align = "start", gap = "md", wrap = true }, {
 		ui.node("row", { key = "who", gap = "md", align = "center" }, {
@@ -243,7 +255,7 @@ function Page.box_head(c: Kit.Ctx, device: Model.Device): Node
 			ui.node("col", { key = "text", gap = "none" }, {
 				ui.node("text", { key = "name", spans = name }),
 				ui.node("text", { key = "status", spans = status }),
-				ui.node("text", { key = "home", spans = home }),
+				ui.node("text", { key = "home", hidden = c.cols < Kit.SLIM_COLS, spans = home }),
 			}),
 		}),
 		ui.node("row", { key = "end", gap = "sm", align = "center" }, right),
@@ -337,7 +349,10 @@ local function legend(c: Kit.Ctx): Node
 			table.insert(hints, { keys = { "/" }, what = "filter" })
 		end
 		table.insert(hints, { keys = { "m" }, what = "more" })
-		table.insert(hints, { keys = { "a" }, what = "add a box" })
+		if not pane.alone then
+			table.insert(hints, { keys = { "v" }, what = "open beside" })
+			table.insert(hints, { keys = { "a" }, what = "add a box" })
+		end
 	end
 	return Kit.legend(hints)
 end
@@ -372,11 +387,6 @@ function Page.dock(c: Kit.Ctx): Node
 			ui.node("text", { key = "text", grow = 1, basis = 0, spans = { ui.span(pane.notice.text, if bad then "error" else "") } }),
 			ui.button("", { key = "close", size = "sm", variant = "quiet", icon = "x", title = "Dismiss (esc)", actions = { click = "dismiss" } }),
 		}))
-	end
-	if c.device and not confirm and not pane.form and not pane.pick and not pane.secret then
-		for _, node in Chat.composer(c, c.device) do
-			table.insert(children, node)
-		end
 	end
 	table.insert(children, legend(c))
 	return ui.node("col", { gap = "sm" }, children)

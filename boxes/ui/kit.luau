@@ -33,6 +33,9 @@ export type Ctx = {
 	user_home: string?,
 }
 
+-- Under this many columns the heads keep to their names, states and controls: three panes share a screen.
+Kit.SLIM_COLS = 100
+
 function Kit.with(node: Node, props: { [string]: any }): Node
 	local p: { [string]: any } = node.p or {}
 	for k, v in props do

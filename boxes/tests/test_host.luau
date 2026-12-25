@@ -448,7 +448,7 @@ do
 	crew(h, { bot() })
 	press(h, pane, "tab")
 	check.eq(pane.view, "chat", "tab")
-	check.eq(focus(h, pane), "dock.draft", "the chat's composer takes the keys as its view opens")
+	check.eq(focus(h, pane), "main.body.box.draft", "the chat's composer takes the keys as its view opens")
 	press(h, pane, "tab")
 	check.eq(pane.view, "control", "tab works from the composer too")
 	check.eq(focus(h, pane), nil, "leaving the chat gives the keys back")
@@ -811,18 +811,20 @@ do
 	h.files[BOTS .. "\\bots\\bench\\chat.jsonl"] = jsonl(chat)
 	crew(h, { bot({ handle = "planner", folder = "C:\\work" }), bot() })
 	press(h, pane, "tab")
-	check.eq(focus(h, pane), "dock.draft", "the composer has the keys")
+	check.eq(focus(h, pane), "main.body.box.draft", "the composer has the keys")
 	local text = shown(h, pane)
 	check.truthy(has(text, "Bench") and has(text, "@bench") and has(text, "Looks after the box Bench") and has(text, "Idle"), "the head: name, handle, role, state")
-	local log = node(h, pane, "log")
-	check.eq(#log.c, 7, "an entry each")
-	check.truthy(log.c[1].p.side == "end" and has(stub.text(log.c[1]), "Why did it drop off Wi-Fi?"), "what you wrote, on your side")
-	check.same({ log.c[2].p.side, log.c[2].p.author, stub.node(log.c[2], "text").p.text }, { "start", "Bench", "The access point **restarted**." }, "what the bot said, as Markdown")
-	check.truthy(has(log.c[3].p.status, "asked you"), "a question it asked before")
-	check.truthy(has(log.c[4].p.status, "your answer") and log.c[4].p.side == "end", "and your answer to it")
-	check.truthy(has(stub.text(log.c[5]), "A routine woke it: Check the box"), "a routine's wake is a marker")
-	check.truthy(has(stub.text(log.c[6]), "@planner wrote to it: Is the bench free?"), "another agent's too")
-	check.truthy(has(stub.text(log.c[7]), "Routine paused by you: Every morning at 08:00"), "and what became of a routine")
+	local function said(i: number): any
+		return node(h, pane, "m" .. i)
+	end
+	check.eq(node(h, pane, "log").c[1].k, "rule", "a day of the conversation starts with its rule")
+	check.truthy(said(1).p.side == "end" and has(stub.text(said(1)), "Why did it drop off Wi-Fi?"), "what you wrote, on your side")
+	check.same({ said(2).p.side, said(2).p.author, stub.node(said(2), "text").p.text }, { "start", "Bench", "The access point **restarted**." }, "what the bot said, as Markdown")
+	check.truthy(has(said(3).p.status, "asked you"), "a question it asked before")
+	check.truthy(has(said(4).p.status, "your answer") and said(4).p.side == "end", "and your answer to it")
+	check.truthy(has(stub.text(said(5)), "A routine woke it: Check the box"), "a routine's wake that nothing followed is a marker")
+	check.same({ said(6).p.side, said(6).p.author, stub.node(said(6), "text").p.text }, { "start", "@planner", "Is the bench free?" }, "another agent's message is one of that agent's")
+	check.truthy(has(stub.text(said(7)), "Routine paused by you: Every morning at 08:00"), "and what became of a routine")
 	check.eq(node(h, pane, "stop"), nil, "an idle bot has nothing to stop")
 	check.eq(node(h, pane, "pane"), nil, "and without a pane none to open")
 
@@ -831,6 +833,15 @@ do
 	h.files[BOTS .. "\\bots\\bench\\chat.jsonl"] = jsonl(chat)
 	h.advance(2100)
 	check.truthy(has(shown(h, pane), "Nothing changed since yesterday."), "the conversation is read again while it shows")
+
+	-- What a routine's wake brought: one message, that says in its head what woke the bot.
+	table.insert(chat, { at = fixture.NOW + 1, kind = "wake", trigger = "check", text = "When `bun news` reports something (looked at every minute): Acts on what it printed." })
+	table.insert(chat, { at = fixture.NOW + 2, kind = "bot", via = "turn", text = "It is back." })
+	h.files[BOTS .. "\\bots\\bench\\chat.jsonl"] = jsonl(chat)
+	h.advance(2100)
+	check.truthy(has(said(10).p.time, "its check found something"), "the message says that a check brought it")
+	check.eq(node(h, pane, "m9"), nil, "and the wake has no line of its own")
+	check.eq(has(shown(h, pane), "bun news"), false, "nor its command line")
 
 	-- Working, in a pane: Stop and Open its pane are the Bots plugin's links.
 	crew(h, { bot({ state = "working", working_since = fixture.iso(120), pane = 41 }) })
@@ -874,8 +885,8 @@ do
 	h.files[BOTS .. "\\bots\\bench\\chat.jsonl"] = jsonl({ { at = fixture.NOW, kind = "owner", text = "What is this box doing right now? Now" } })
 	h.advance(1100)
 	log = node(h, pane, "log")
-	check.eq(#log.c, 1, "one message, not two")
-	check.truthy(log.c[1].p.status ~= "sending…", "and it is no longer being sent")
+	check.eq(#log.c, 2, "one message under its day, not two")
+	check.truthy(log.c[2].p.status ~= "sending…", "and it is no longer being sent")
 
 	-- Nobody takes the next one.
 	type_line(h, pane, "Still there?")
@@ -907,7 +918,7 @@ do
 	press(h, pane, "tab")
 	local text = shown(h, pane)
 	check.truthy(has(text, "Waiting on you") and has(text, "Bench asks you") and has(text, "Pulse its reset line?"), "the question, and the state in words")
-	check.eq(#node(h, pane, "log").c, 2, "the open question is asked once, at the end")
+	check.eq(#node(h, pane, "log").c, 3, "the open question is asked once, at the end")
 	check.eq(#node(h, pane, "choices").p.items, 3, "with its choices")
 	check.eq(node(h, pane, "draft").p.placeholder, "Answer Bench…", "the composer answers too")
 
@@ -942,7 +953,7 @@ do
 	crew(h, { bot(), recorder, kitchen })
 	press(h, pane, "tab")
 	local text = shown(h, pane)
-	check.truthy(has(text, "@bench") and has(text, "works in"), "without a pick: the bot in the box's home, and where it works")
+	check.truthy(has(text, "@bench") and not has(text, "works in"), "without a pick: the bot in the box's home")
 	check.eq(has(text, "not in this box's home"), false, "which is the home")
 	check.eq(#node(h, pane, "bot").p.items, 1, "its menu offers another bot; there is nothing to let go")
 

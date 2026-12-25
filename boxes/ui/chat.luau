@@ -28,7 +28,10 @@ end
 local function head(c: Kit.Ctx, device: Model.Device, crew: Model.BotView, bot: Bot.Entry): Node
 	local since = if bot.working_since then View.clock(bot.working_since, c.now) else nil
 	local words, tone = Bot.state_words(bot, since)
-	local names: { Span | string } = { ui.span(bot.name, "strong"), ui.span("  @" .. bot.handle, "muted") }
+	local names: { Span | string } = {
+		ui.span(bot.name, "strong"),
+		ui.span("  @" .. bot.handle .. (if bot.role and c.cols >= Kit.SLIM_COLS then "  ·  " .. bot.role else ""), "muted"),
+	}
 	local right: { Node } = {}
 	local working = bot.state == "working" and not bot.problem
 	if working then
@@ -61,64 +64,117 @@ local function head(c: Kit.Ctx, device: Model.Device, crew: Model.BotView, bot: 
 		active = if open and menu then menu.active else nil,
 		items = Chat.menu(crew),
 	}))
-	local lines: { Node } = { ui.node("text", { key = "name", spans = names }) }
-	if bot.role then
-		table.insert(lines, ui.node("text", { key = "role", spans = { ui.span(bot.role, "muted") } }))
-	end
-	-- Where it works; said plainly when that is not this box's home.
-	if bot.folder then
-		-- The box's home is shown as the box's header shows it, whichever way the bot's definition wrote it.
-		local folder = if crew.elsewhere or not device.home then bot.folder else device.home
-		local where: { Span | string } = { ui.span("works in ", "muted"), ui.link(View.short_path(folder, c.user_home), View.file_url(folder), "path") }
-		if crew.elsewhere then
-			table.insert(where, ui.span(", not in this box's home", "muted"))
-		end
-		table.insert(lines, ui.node("text", { key = "where", spans = where }))
+	local lines: { Node } = { ui.node("text", { key = "name", truncate = "end", spans = names }) }
+	-- Where it works, when that is not this box's home.
+	if bot.folder and crew.elsewhere then
+		table.insert(lines, ui.node("text", {
+			key = "where",
+			spans = {
+				ui.span("works in ", "muted"),
+				ui.link(View.short_path(bot.folder, c.user_home), View.file_url(bot.folder), "path"),
+				ui.span(", not in this box's home", "muted"),
+			},
+		}))
 	end
 	return Kit.row("head", { justify = "between", wrap = true }, {
 		Kit.row("who", { gap = "md" }, {
-			ui.node("avatar", { key = "mark", variant = "square", icon = "sparkle", seed = bot.handle, size = "md", status = STATE_DOT[tone], title = bot.name }),
+			ui.node("avatar", { key = "mark", variant = "square", text = Bot.mark(bot.name), seed = bot.handle, size = "md", status = STATE_DOT[tone], title = bot.name }),
 			ui.node("col", { key = "names", gap = "none" }, lines),
 		}),
 		Kit.row("state", {}, right),
 	})
 end
 
-local function bubble(key: string, mine: boolean, author: string?, status: string?, continued: boolean, children: { Node }): Node
+-- The log's node id: a message names its avatar by it.
+local LOG = "main.body.box.chat.log"
+
+type Bubble = { author: string?, seed: string?, time: string?, title: string?, status: string?, continued: boolean? }
+
+-- A message: yours without an author, anyone else's with a name and a mark.
+local function bubble(key: string, b: Bubble, body: Node): Node
+	local children: { Node } = { body }
+	if b.author then
+		table.insert(children, 1, ui.node("avatar", { key = "av", variant = "square", text = Bot.mark(b.author), seed = b.seed, size = "sm" }))
+	end
 	return ui.node("message", {
 		key = key,
-		side = if mine then "end" else "start",
-		author = if mine then nil else author,
-		continued = continued,
-		status = status,
+		variant = "bubble",
+		side = if b.author then "start" else "end",
+		author = b.author,
+		avatar = if b.author then `{LOG}.{key}.av` else nil,
+		time = b.time,
+		title = b.title,
+		continued = b.continued,
+		status = b.status,
 	}, children)
+end
+
+-- The day a moment is on, as the rule over a day of the conversation says it.
+local function day_of(at: number, now: number): string
+	local day = os.date("%Y-%m-%d", at)
+	if day == os.date("%Y-%m-%d", now) then
+		return "Today"
+	elseif day == os.date("%Y-%m-%d", now - 86400) then
+		return "Yesterday"
+	end
+	return day
 end
 
 -- The conversation's entries as nodes; the open question is left out here and asked at the end.
 local function entries(c: Kit.Ctx, bot: Bot.Entry, rows: { Bot.Row }): { Node }
 	local out: { Node } = {}
 	local open = bot.ask and bot.ask.id
+	-- Who spoke last and when: one who goes on within a few minutes needs no second head.
 	local last: string? = nil
+	local last_at = 0
+	local day: string? = nil
+	-- What woke the bot, for the head of what it says next.
+	local woken: { words: string, whole: string }? = nil
 	for i, row in rows do
 		local key = "m" .. i
-		local when = Kit.time(row.at, c.now)
+		local when = os.date("%H:%M", row.at)
+		local on = day_of(row.at, c.now)
+		if on ~= day then
+			day, last = on, nil
+			table.insert(out, ui.node("rule", { key = "d" .. i, label = on }))
+		end
+		local goes_on = row.at - last_at < 300
 		if row.kind == "owner" or row.kind == "answer" then
-			table.insert(out, bubble(key, true, nil, if row.kind == "answer" then "your answer · " .. when else when, last == "mine", {
-				ui.node("text", { key = "text", spans = { ui.span(row.text) } }),
-			}))
-			last = "mine"
+			table.insert(out, bubble(key, {
+				time = when,
+				status = if row.kind == "answer" then "your answer · " .. when else nil,
+				continued = last == "mine" and goes_on,
+			}, ui.node("text", { key = "text", spans = { ui.span(row.text) } })))
+			last, last_at, woken = "mine", row.at, nil
 		elseif row.kind == "bot" or row.kind == "ask" then
 			if not (row.kind == "ask" and open and row.id == open) then
-				table.insert(out, bubble(key, false, bot.name, if row.kind == "ask" then "asked you · " .. when else when, last == "bot", {
-					ui.node("md", { key = "text", text = row.text, run = false }),
-				}))
-				last = "bot"
+				table.insert(out, bubble(key, {
+					author = bot.name,
+					seed = bot.handle,
+					time = if woken then `{when} · {woken.words}` else when,
+					title = if woken then woken.whole else nil,
+					status = if row.kind == "ask" then "asked you" else nil,
+					continued = last == "bot" and goes_on and not woken,
+				}, ui.node("md", { key = "text", text = row.text, run = false })))
+				last, last_at, woken = "bot", row.at, nil
 			end
+		elseif row.kind == "wake" and row.trigger == "message" then
+			-- Another agent wrote: a message like any other, from that agent.
+			table.insert(out, bubble(key, {
+				author = row.from or "Another program",
+				seed = row.from,
+				time = `{when} · to {bot.name}`,
+			}, ui.node("md", { key = "text", text = row.text, run = false })))
+			last, woken = nil, nil
 		else
-			table.insert(out, Kit.row(key, { gap = "sm", justify = "center" }, {
-				ui.node("icon", { key = "ic", name = if row.kind == "routine" then "clock" else "bolt", tone = "muted" }),
-				ui.node("text", { key = "text", lines = 2, spans = { ui.span(Bot.marker(row), "muted"), ui.span("  " .. when, "dim") } }),
-			}))
+			local words, whole = Bot.marker(row)
+			local after = rows[i + 1]
+			if row.kind == "wake" and after and after.kind == "bot" then
+				woken = { words = if row.trigger == "check" then "its check found something" else "a routine woke it", whole = whole }
+			else
+				table.insert(out, ui.node("rule", { key = key, variant = "note", icon = if row.kind == "routine" then "repeat" else "clock", label = words, title = whole, time = when }))
+				woken = nil
+			end
 			last = nil
 		end
 	end
@@ -136,7 +192,7 @@ local function waiting(c: Kit.Ctx, sent: { Model.Sent }): { Node }
 				ui.button("Take it back", { key = "back", size = "sm", variant = "quiet", actions = { click = "unsend=" .. message.id } }),
 			}))
 		end
-		table.insert(out, bubble("s" .. i, true, nil, if message.lost then "not taken" else "sending…", false, children))
+		table.insert(out, bubble("s" .. i, { status = if message.lost then "not taken" else "sending…" }, ui.node("col", { key = "body", gap = "sm" }, children)))
 	end
 	return out
 end
@@ -261,13 +317,11 @@ function Chat.view(c: Kit.Ctx, device: Model.Device, _path: string): Node
 			table.insert(log, Kit.loading("reading", "text", 4))
 		end
 	end
-	-- The conversation keeps the room the pane has left over the composer in the dock.
-	local lines = math.max(8, c.rows - 21)
-	table.insert(children, ui.node("scroll", { key = "log", stick = "end", noun = { "message", "messages" }, max = { h = `{lines}lines` } }, log))
-	return ui.node("col", { key = "chat", gap = "md" }, children)
+	table.insert(children, ui.node("scroll", { key = "log", role = "boxes.log", stick = "end", gap = "sm", noun = { "message", "messages" }, grow = 1 }, log))
+	return ui.node("col", { key = "chat", gap = "md", role = "boxes.talk", grow = 1 }, children)
 end
 
---- The composer, for the dock: shown while the Chat view has a bot to write to.
+--- The composer, under the conversation: shown while the Chat view has a bot to write to.
 function Chat.composer(c: Kit.Ctx, device: Model.Device): { Node }
 	local crew = c.crew
 	local bot = crew and crew.bot

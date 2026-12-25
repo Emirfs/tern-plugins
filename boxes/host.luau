@@ -1123,6 +1123,12 @@ local begin: { [string]: (pane: Pane, device: Device) -> () } = {
 			pane.cx:toast("success", "Copied the home folder's path")
 		end
 	end,
+	["beside"] = function(pane, device)
+		pane.cx:open(Bot.link_beside(device.id))
+	end,
+	["show-all"] = function(pane)
+		pane.alone = nil
+	end,
 	["open-folder"] = function(pane, device)
 		local home = device.home
 		if not home then
@@ -1515,7 +1521,7 @@ local function menu_rows(pane: Pane): { string }
 	if menu and menu.id == "add" then
 		items = Page.ADD
 	elseif menu and device and menu.id == "more" then
-		items = Page.more(device)
+		items = Page.more(device, pane.alone == true)
 	elseif menu and device and menu.id == "actions" then
 		items = Control.menu(device, View.offline_reason(device, os.time()))
 	elseif menu and device and menu.id == "bot" then
@@ -1681,7 +1687,7 @@ local function context(pane: Pane, cx: BlockCx): Kit.Ctx
 		crew = if device then bot_view(device) else nil,
 		faults = faults,
 		now = os.time(),
-		wide = cx.cols >= WIDE_COLS,
+		wide = cx.cols >= WIDE_COLS and not pane.alone,
 		cols = cx.cols,
 		rows = cx.rows,
 		user_home = tern.getenv("USERPROFILE") or tern.getenv("HOME"),
@@ -1703,7 +1709,7 @@ local function focus_node(pane: Pane): string?
 	elseif focus == "command" and pane.view == "control" then
 		return "main.body.box.control.line"
 	elseif focus == "draft" and pane.view == "chat" and bot_of(device_of(pane.selected)) then
-		return "dock.draft"
+		return "main.body.box.draft"
 	end
 	return nil
 end
@@ -1718,7 +1724,8 @@ local function view(pane: Pane, cx: BlockCx): BlockView
 	if (pane.focus == "filter" and not c.wide) or (pane.focus == "draft" and not (c.crew and c.crew.bot)) then
 		pane.focus = nil
 	end
-	local main: { Node } = { Page.head(c) }
+	-- A pane that shows one box alone has no head: that box's own is its head.
+	local main: { Node } = if pane.alone and c.device then {} else { Page.head(c) }
 	local s = c.state
 	if c.problem then
 		table.insert(main, Page.problem(c))
@@ -1740,6 +1747,9 @@ local function view(pane: Pane, cx: BlockCx): BlockView
 				table.insert(detail, Status(c, device, data, path))
 			elseif pane.view == "chat" then
 				table.insert(detail, ChatView.view(c, device, path))
+				for _, node in ChatView.composer(c, device) do
+					table.insert(detail, node)
+				end
 			elseif pane.view == "control" then
 				table.insert(detail, Control.view(c, device, data, path))
 			elseif pane.view == "protocols" then
@@ -1750,11 +1760,14 @@ local function view(pane: Pane, cx: BlockCx): BlockView
 				table.insert(detail, Home.files(c, device, data, path))
 			end
 		end
-		local box = ui.node("col", { key = "box", gap = "md", grow = 1, basis = 0 }, detail)
+		-- The Chat view takes the height the pane has (`boxes.fill` in style.css): the conversation scrolls inside
+		-- it, over the composer. Any other view takes what it needs, and the page scrolls.
+		local fills = if pane.view == "chat" then "boxes.fill" else nil
+		local box = ui.node("col", { key = "box", gap = "md", grow = 1, basis = 0, min = if fills then { h = 0 } else nil }, detail)
 		if c.wide then
-			table.insert(main, ui.node("row", { key = "body", gap = "lg", align = "start" }, { Page.side(c), box }))
+			table.insert(main, ui.node("row", { key = "body", gap = "lg", align = "stretch", grow = 1, role = fills }, { Page.side(c), box }))
 		else
-			table.insert(main, ui.node("col", { key = "body", gap = "md" }, { box }))
+			table.insert(main, ui.node("col", { key = "body", gap = "md", grow = 1, role = fills }, { box }))
 		end
 	end
 	local target = focus_node(pane)
@@ -1972,13 +1985,15 @@ local function key(pane: Pane, key: Key, _cx: BlockCx): boolean?
 	elseif k == "/" then
 		if pane.view == "control" then
 			pane.focus = "find"
-		elseif pane.cx.cols >= WIDE_COLS then
+		elseif pane.cx.cols >= WIDE_COLS and not pane.alone then
 			pane.focus = "filter"
 		else
 			return false
 		end
 	elseif k == "m" then
 		open_menu(pane, "more")
+	elseif k == "v" and not pane.alone then
+		start(pane, "beside")
 	elseif k == "n" then
 		start(pane, "rename")
 	elseif name == "delete" then
@@ -2150,14 +2165,19 @@ tern.block.define("panel", {
 	font = "sans",
 
 	init = function(cx: BlockCx, args: { string }, saved: any): Pane
-		-- `args` arrive again on every restart: what the person selected since then wins over them.
+		-- `args` (a box, and `only` for that box alone beside the other panes) arrive again on every restart:
+		-- what the person selected since then wins over them.
 		local kept: { [string]: any } = if type(saved) == "table" then saved else {}
 		local selected: string? = if type(kept.selected) == "string" then kept.selected else nil
 		local pane: Pane = {
 			cx = cx,
 			selected = selected,
 			want = if selected then nil else args[1],
-			view = if type(kept.view) == "string" and Model.VIEW_TITLES[kept.view] then kept.view else "status",
+			alone = if (if selected then kept.alone == true else args[2] == "only") then true else nil,
+			view = if type(kept.view) == "string" and Model.VIEW_TITLES[kept.view]
+				then kept.view
+				elseif args[3] and Model.VIEW_TITLES[args[3]] then args[3]
+				else "status",
 			filter = Line.new(),
 			drafts = {},
 			command = Line.new(),
@@ -2196,7 +2216,7 @@ tern.block.define("panel", {
 	event = event,
 
 	save = function(pane: Pane): any
-		return { selected = pane.selected, view = pane.view, work = pane.work }
+		return { selected = pane.selected, view = pane.view, work = pane.work, alone = pane.alone }
 	end,
 })
 
@@ -2205,8 +2225,16 @@ tern.block.define("panel", {
 
 local function summary(): { [string]: any }
 	local status = View.status(state, client.problem)
+	-- The panes that show one box alone, so the window knows which one a link or a command means.
+	local alone = {}
+	for id, pane in panes do
+		if pane.alone and pane.selected then
+			table.insert(alone, { pane = id, box = pane.selected })
+		end
+	end
 	return {
 		ok = true,
+		alone = tern.json.array(alone),
 		text = status.text,
 		tone = status.tone,
 		context = View.context(state, client.problem, os.time()),

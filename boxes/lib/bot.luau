@@ -354,15 +354,32 @@ function Bot.activity(text: string, decode: Decode): { Act }
 	return acts
 end
 
---- A marker of the conversation in words: what woke the bot, or what became of a routine.
-function Bot.marker(row: Row): string
+-- A routine's sentence as Bots keeps it, without the command line of a check: how often it looks says enough.
+local function plain(sentence: string): string
+	return (string.gsub(sentence, "^When `.-` reports something %(looked at (every [^%)]+)%)", function(every: string): string
+		return string.upper(string.sub(every, 1, 1)) .. string.sub(every, 2) .. ", when its check finds something"
+	end))
+end
+
+--- A marker of the conversation in words, what woke the bot or what became of a routine, and the whole of it
+--- for a tooltip.
+function Bot.marker(row: Row): (string, string)
 	if row.kind == "routine" then
 		local by = if row.by == "owner" then "you" elseif row.by == "bot" then "the bot" else (row.by or "someone")
-		return `Routine {row.op or "changed"} by {by}: {row.text}`
-	elseif row.trigger == "schedule" or row.trigger == "check" then
-		return "A routine woke it: " .. row.text
+		return `Routine {row.op or "changed"} by {by}: {plain(row.text)}`, row.text
 	end
-	return `{row.from or "Another program"} wrote to it: {row.text}`
+	return if row.trigger == "check" then "Its check found something" else "A routine woke it: " .. row.text, plain(row.text)
+end
+
+--- What a bot's mark says: a name that ends in a number keeps it ("pump 2" is P2), as the Bots pane has it.
+function Bot.mark(name: string): string
+	local letter, number = string.match(name, "^%s*(%a).-(%d%d?)%s*$")
+	return if letter and number then string.upper(letter) .. number else name
+end
+
+--- The link that opens box `id` alone in a pane beside the others.
+function Bot.link_beside(id: string): string
+	return "tern-boxes:beside/" .. id
 end
 
 --- What Bots answered a request with; nil while the text is no answer yet.

@@ -257,6 +257,28 @@ do
 	check.eq(count(w, "status"), 0, "nothing was sent")
 end
 
+-- "Open beside" is a link too: the box alone in a pane of its own, right of the others, all of one width
+do
+	local w = stub.window(ROOT)
+	local link = w.link :: (any, any) -> any
+	w.panes = { { pane = 3, block = "boxes.panel" }, { pane = 5, block = "bots.crew" } }
+	w.new_block = 12
+	check.same(link({ url = "tern-boxes:beside/fa-2", pane = 3, mods = {} }, w.cx()), { handled = true }, "the link is claimed")
+	check.same(w.opened, { { kind = "boxes.panel", args = { "fa-2", "only", "chat" }, opts = { target = 5, dir = "right" } } }, "it opens on its chat, right of the last one")
+	check.same(w.evened, { 103 }, "and the tab's panes share its width")
+
+	table.insert(w.panes, { pane = 12, block = "boxes.panel" })
+	link({ url = "tern-boxes:beside/fa-2", pane = 3, mods = {} }, w.cx())
+	check.same({ #w.opened, w.focused[#w.focused] }, { 1, 12 }, "a box that is open beside is focused, not opened twice")
+	w.commands.open.run(w.cx())
+	check.eq(w.focused[#w.focused], 3, "Boxes: open goes to the pane with every box")
+
+	-- A tab with something else in it keeps the widths it has.
+	table.insert(w.panes, { pane = 6 })
+	link({ url = "tern-boxes:beside/fa-3", pane = 3, mods = {} }, w.cx())
+	check.same({ #w.opened, #w.evened }, { 2, 1 }, "beside a terminal too, but nothing is resized")
+end
+
 -- The pane's "Terminal here" is a link this half claims: a terminal on this machine, in that folder
 do
 	local w = stub.window(ROOT)

@@ -1,7 +1,7 @@
 schema = 1
 id = "boxes"
 name = "Boxes"
-version = "0.3.0"
+version = "0.5.0"
 description = "ESP boards over MQTT in one pane: each box's status, its bot's chat, its wire and commands, the protocols worked out on it, the work done and its home folder."
 icon = "box"
 host = "host.luau"

@@ -58,13 +58,18 @@ the board's mark, the box's name and one line in plain words (`Online · 0.8.2 �
 2 h`, `Updating esp 0.9.0 · upload 42%`), and the code of its fault. In a narrower pane the list folds into a
 select at the end of the box's header, so half a screen still shows the whole box.
 
+**Two or three boxes at once**: **Open beside** (`v`) opens the selected box alone in a pane of its own, on its
+chat, right of the others; select the next one and press `v` again. A tab that holds only boxes and bots shares
+its width evenly. Such a pane has no list and no head: the select picks another box, and its **More** menu has
+**Show every box here**.
+
 The selected box has a header (name, status in words, the path of its home folder, a **More** menu) and six
 views as tabs:
 
 | View | Shows | Does |
 | --- | --- | --- |
 | **Status** | The board drawn as its two chips with the link between them, signal, uptime, firmware and last seen as numbers, each active fault as a card with what the board said and where to look, the firmware with the newer releases, the signal over the last 6 hours, the last status read, the newest events (repeats folded into one row with a count) | Read status, update the firmware or cancel a running update, read earlier events |
-| **Chat** | Your conversation with the box's bot as the Bots plugin keeps it: what you wrote, what it said, its questions with their choices, a marker where a routine or another agent woke it; its name, `@handle`, role, where it works, and its state in words (Working since …, Waiting on you, Idle, Paused, Off, Needs fixing with what is wrong) | Write to it, answer its open question (a choice, or by writing), stop its turn, open its pane, open it in Bots, pick another bot for the box |
+| **Chat** | Your conversation with the box's bot as the Bots plugin keeps it: what you wrote, what it said, its questions with their choices, what other bots wrote to it under their own names; a message that a routine brought says so beside its time; its name, `@handle`, role, where it works when that is not the box's home, and its state in words (Working since …, Waiting on you, Idle, Paused, Off, Needs fixing with what is wrong) | Write to it, answer its open question (a choice, or by writing), stop its turn, open its pane, open it in Bots, pick another bot for the box |
 | **Control** | The wire: every request, reply and event over MQTT and what the board prints on its linked serial port, newest at the end | Read status, ping, text for the display, a command line with history, Wi-Fi (list, scan, switch, add, forget), a photo (the arm box), restart through USB; pause and filter the wire |
 | **Protocols** | The protocol cards in the box's home, each with how much of it is verified, and the selected card as its report | Open the report or the sheet; ask the agent for a card when there is none |
 | **Work** | **Activity**: what the box's bot did, newest first (when, what, in words). **Notebook**: `NOTES.md`. **Journal**: only for a home that has journal days, the record from before the box had a bot; nothing writes it any more | Open the bot's whole record in Bots, open the notebook or a day's file, pick a day |
@@ -118,7 +123,8 @@ in Bots** are links the Bots plugin's window half follows (`tern-bots:stop/<pane
 | `Enter` | Open what is selected; send what is typed; say yes to a question |
 | `Esc` | Back out one layer: a question or a form, a menu, a field, a filter, the last notice |
 | `r` | Read everything again; try the helper again while it is not answering |
-| `a` / `m` | The **Add box** menu / the box's **More** menu (rename, other names, board type, serial port, copy id, open home folder, remove) |
+| `a` / `m` | The **Add box** menu / the box's **More** menu (rename, other names, board type, serial port, open beside, copy id, open home folder, remove) |
+| `v` | Open the box alone in a pane beside this one |
 | `n` / `Delete` | Rename the box / remove it (its key is deleted, its home folder is kept) |
 | Status: `s` `u` `x` `e` | Read status / update firmware / cancel the update / earlier events |
 | Chat: `Enter` `Shift+Enter` | Send or answer / new line |

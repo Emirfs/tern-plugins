@@ -1,14 +1,78 @@
-/* The board's figure in the Status view: a lamp, the ESP32, the wire to what is behind it, the signal's
-   bars. Everything else on the page is drawn by Tern's kinds; colours come from the theme's tokens. */
+/* The pane's quiet look, the same as the Bots pane's in its own sheet: the boxes on a faint plate, soft
+   corners, no coloured rings, the conversation in larger, looser text. Tern's kinds draw everything but the
+   board's figure further down; colours come from the theme's tokens. */
+
+/* The Chat view grows from nothing into what the pane has left, not from the conversation's own height: the
+   conversation scrolls inside it and the composer stands at the bottom. In a pane shorter than this the view
+   keeps its height and the page scrolls. */
+.sf-main[data-surface='plugin.boxes.panel'] [data-role='boxes.fill'] {
+	height: 0;
+	min-height: calc(24 * var(--sf-lh));
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] [data-role='boxes.talk'],
+.sf-main[data-surface='plugin.boxes.panel'] [data-role='boxes.log'] {
+	height: 0;
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] [data-role='boxes.side'] {
+	padding: 8px;
+	border-radius: 14px;
+	background: var(--fill-1);
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] [data-role='boxes.box'] {
+	height: auto;
+	padding: 7px 10px;
+	border-radius: 10px;
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] .sf-badge {
+	border-color: transparent;
+	box-shadow: none;
+}
+
+.sf-region[data-surface='plugin.boxes.panel'] .sf-card {
+	border-radius: 14px;
+	background: var(--fill-1);
+	box-shadow: none;
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] [data-role='boxes.log'] .sf-message {
+	--msg-bubble: var(--accent-tint);
+	--msg-other: var(--fill-1);
+}
+
+/* A line no longer than the eye finds the next one from. */
+.sf-main[data-surface='plugin.boxes.panel'] [data-role='boxes.log'] .sf-message > .sf-msg-body {
+	max-width: min(100%, 760px);
+	padding: 10px 16px;
+	font-size: 14px;
+	line-height: 1.65;
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] [data-id='main.body.box.draft'] {
+	padding: 9px 9px 9px 14px;
+	border-radius: 14px;
+	background: var(--fill-1);
+	font-size: 14px;
+	line-height: 1.6;
+}
+
+.sf-main[data-surface='plugin.boxes.panel'] [data-id='main.body.box.draft'].focused {
+	background: var(--fill-1);
+	box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+
+/* The board's figure in the Status view: a lamp, the ESP32, the wire to what is behind it, the signal's bars. */
 
 .sf-main[data-surface='plugin.boxes.panel'] .bx-board {
 	display: flex;
 	align-items: center;
 	flex: none;
 	padding: 12px 14px;
-	border-radius: 10px;
+	border-radius: 14px;
 	background: var(--fill-1);
-	box-shadow: inset 0 0 0 1px var(--l2);
 }
 
 .sf-main[data-surface='plugin.boxes.panel'] .bx-board.off {
@@ -27,8 +91,7 @@
 .sf-main[data-surface='plugin.boxes.panel'] .bx-chip {
 	padding: 6px 10px;
 	border-radius: 6px;
-	background: var(--bg-4);
-	box-shadow: inset 0 0 0 1px var(--l3);
+	background: var(--fill-2);
 	color: var(--t1);
 	font-size: 12px;
 	font-weight: 550;

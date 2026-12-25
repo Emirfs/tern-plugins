@@ -23,9 +23,12 @@ type Summary = {
 	homes: string?,
 	releases: string?,
 	signingKey: boolean?,
+	alone: { { pane: number, box: string } }?,
 }
 
 local summary: Summary? = nil
+-- The Boxes panes that show one box alone, by pane: its id.
+local alone: { [number]: string } = {}
 
 ---------------------------------------------------------------------------
 -- Asking the host half
@@ -52,6 +55,10 @@ local function refresh(cx: WindowCx)
 		local before = summary
 		if not err and type(answer) == "table" and type(answer.text) == "string" then
 			summary = answer
+			alone = {}
+			for _, entry in if type(answer.alone) == "table" then answer.alone else {} do
+				alone[entry.pane] = entry.box
+			end
 		elseif before then
 			-- It answered before and does not now: say so instead of showing an old count.
 			summary = {
@@ -79,9 +86,62 @@ end
 tern.timer(300, poll)
 
 ---------------------------------------------------------------------------
+-- A box beside the others
+
+-- Adds the panes of a tab's split tree to `out`, left to right.
+local function leaves(tree: any, out: { number })
+	if tree.split then
+		leaves(tree[1], out)
+		leaves(tree[2], out)
+	elseif tree.pane then
+		table.insert(out, tree.pane)
+	end
+end
+
+-- `tern-boxes:beside/<id>`: that box alone in a pane of its own, right of the last bot or box in the tab. A tab
+-- that holds nothing else shares its width evenly; any other keeps the widths the owner gave it.
+local function open_beside(cx: WindowCx, box: string)
+	local kinds: { [number]: string } = {}
+	for _, pane in cx.session:panes() do
+		if pane.block and not pane.parked then
+			kinds[pane.pane] = pane.block
+			if pane.block == KIND and alone[pane.pane] == box then
+				cx.layout:focus(pane.pane)
+				return
+			end
+		end
+	end
+	local focused = cx.session:focused()
+	local tab = focused and cx.session:tab_of(focused)
+	local layout = tab and cx.session:layout(tab)
+	local tiled: { number } = {}
+	if layout then
+		leaves(layout.root, tiled)
+	end
+	local last, others = focused, false
+	for _, pane in tiled do
+		if kinds[pane] == KIND or kinds[pane] == "bots.crew" then
+			last = pane
+		else
+			others = true
+		end
+	end
+	local opened = cx:new_block(KIND, { box, "only", "chat" }, "beside", { target = last, dir = "right" })
+	if opened == nil then
+		cx:toast("error", "Boxes could not open its pane", "Its host half is not loaded: see Preferences › Plugins.")
+		return
+	end
+	alone[opened] = box
+	if tab and not others then
+		cx.layout:even(tab)
+	end
+end
+
+---------------------------------------------------------------------------
 -- Links
 
 local TERMINAL = "tern-boxes:terminal/"
+local BESIDE = "tern-boxes:beside/"
 
 local function unescape(text: string): string
 	return (string.gsub(text, "%%(%x%x)", function(hex: string): string
@@ -89,8 +149,12 @@ local function unescape(text: string): string
 	end))
 end
 
--- The pane's "Terminal here": a terminal on this machine, in the folder the link names.
+-- The pane's "Open beside", and its "Terminal here": a terminal on this machine, in the folder the link names.
 tern.route.link(function(link: LinkRequest, cx: WindowCx): RouteDecision?
+	if string.sub(link.url, 1, #BESIDE) == BESIDE then
+		open_beside(cx, string.sub(link.url, #BESIDE + 1))
+		return { handled = true }
+	end
 	if string.sub(link.url, 1, #TERMINAL) ~= TERMINAL then
 		return nil
 	end
@@ -115,10 +179,11 @@ end)
 ---------------------------------------------------------------------------
 -- The pane
 
--- Focuses the open pane or opens one beside the focused pane; `box` is selected in it.
+-- Focuses the open pane or opens one beside the focused pane; `box` is selected in it. A pane that shows one
+-- box alone is left to that box.
 local function open_pane(cx: WindowCx, box: string?): boolean
 	for _, pane in cx.session:panes() do
-		if pane.block == KIND and not pane.parked then
+		if pane.block == KIND and not pane.parked and not alone[pane.pane] then
 			cx.layout:focus(pane.pane)
 			if box then
 				cx.hosts:send(nil, { op = "select", box = box, pane = pane.pane })

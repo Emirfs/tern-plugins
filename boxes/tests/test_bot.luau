@@ -125,7 +125,11 @@ do
 	check.same(rows[3], { at = 1800000120, kind = "ask", text = "Send the swing command?", id = "q1", choices = { "Yes", "No" } }, "a question with its choices")
 	check.same(rows[4], { at = 1800000180, kind = "answer", text = "No", ask = "q1" }, "its answer names it")
 	check.eq(Bot.marker(rows[5]), "A routine woke it: Check the box", "a routine's wake as a marker")
-	check.eq(Bot.marker(rows[6]), "@planner wrote to it: Is it free?", "another agent's wake")
+	local looked = { at = 0, kind = "wake", trigger = "check", text = "When `bun news --box fa-1` reports something (looked at every minute): Acts on what it printed." }
+	local short, whole = Bot.marker(looked)
+	check.eq(short, "Its check found something", "a check's wake leaves its command line out")
+	check.eq(whole, "Every minute, when its check finds something: Acts on what it printed.", "how often it looks is on the tooltip")
+	check.same({ Bot.mark("pump 1"), Bot.mark("pump 2"), Bot.mark("Bench") }, { "P1", "P2", "Bench" }, "bots of one kind differ by their number")
 	check.eq(Bot.marker(rows[7]), "Routine paused by you: Every morning at 08:00", "what became of a routine, and by whom")
 	check.same(Bot.chat("", decode), {}, "no file, no rows")
 end

@@ -514,7 +514,9 @@ export type Window = {
 	toasts: { { level: string, text: string, sub: string? } },
 	copied: { string },
 	focused: { number },
-	opened: { { kind: string, args: any } },
+	opened: { { kind: string, args: any, opts: any } },
+	-- The tabs `cx.layout:even` was asked for.
+	evened: { number },
 	-- What `tern.route.link` registered, and the terminals `cx.hosts:terminal` opened.
 	link: ((any, any) -> any)?,
 	terminals: { any },
@@ -550,6 +552,7 @@ function stub.window(root: string, env: { [string]: string }?, files: { [string]
 		copied = {},
 		focused = {},
 		opened = {},
+		evened = {},
 		terminals = {},
 		sessions = { { id = 1, name = "main", host = 0 } },
 		shown = 1,
@@ -618,6 +621,14 @@ function stub.window(root: string, env: { [string]: string }?, files: { [string]
 				tab_of = function(_self: any, pane: number): number?
 					return pane + 100
 				end,
+				-- Every pane in one row, in the order of `panes`.
+				layout = function(_self: any, tab: number): any
+					local root: any = nil
+					for _, pane in w.panes do
+						root = if root then { split = "right", root, { pane = pane.pane } } else { pane = pane.pane }
+					end
+					return if root then { tab = tab, root = root } else nil
+				end,
 			},
 			layout = {
 				focus = function(_self: any, pane: number)
@@ -626,9 +637,12 @@ function stub.window(root: string, env: { [string]: string }?, files: { [string]
 				name_tab = function(_self: any, tab: number, name: string)
 					w.tab_names[tab] = name
 				end,
+				even = function(_self: any, tab: number)
+					table.insert(w.evened, tab)
+				end,
 			},
-			new_block = function(_self: any, kind: string, args: any): number?
-				table.insert(w.opened, { kind = kind, args = args })
+			new_block = function(_self: any, kind: string, args: any, _how: string?, opts: any): number?
+				table.insert(w.opened, { kind = kind, args = args, opts = opts })
 				return w.new_block
 			end,
 			pick = function(_self: any, opts: any): any
