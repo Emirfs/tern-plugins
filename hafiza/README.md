@@ -5,7 +5,7 @@ Tern panel and agent tools for the shared memory vault: a folder of Markdown not
 never writes to the vault directly: accepting and rejecting go through the vault's `.tools/inbox.py`, searching
 through the vault's MCP server `.tools/hafiza_mcp.py`.
 
-![The Memory vault pane with sample suggestions: the list, the selected suggestion with Accept and Reject, and today's note](docs/screenshot.webp)
+![The Memory vault pane with sample suggestions: the list, the selected suggestion with Accept and Reject, and today's note](docs/screenshot.png)
 
 ## The panel
 
@@ -23,6 +23,8 @@ through the vault's MCP server `.tools/hafiza_mcp.py`.
 ### Search
 
 `/` opens the query line. Type words and press Enter: the results list each note's path, title and summary.
+
+![Search over the sample vault: five notes that match "ota"](docs/search.png)
 
 | Key | In the query line | In the results |
 | --- | --- | --- |
@@ -112,4 +114,5 @@ title line and the first two lines of `## Summary` are what a result shows.
 
 From the repository root: `lune run hafiza/tests/run.luau` (the `lib/` modules and the block under a stub
 runtime) and `python -B -m unittest discover -s hafiza/tests` (the launcher against fixture vaults). The vault's
-search has its own tests beside it (`.tools/test_hafiza_mcp.py`).
+search has its own tests beside it (`.tools/test_hafiza_mcp.py`). `lune run scripts/scenes.luau hafiza` opens the
+pane in a headless Tern over the sample vault in `tests/vault`; the pictures above are its shots.

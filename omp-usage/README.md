@@ -4,7 +4,7 @@ Shows the remaining usage limits of every account across all of your
 [omp](https://github.com/can1357/oh-my-pi) profiles (`default` and `~/.omp/profiles/*`) in one Tern
 pane. An account signed in to several profiles is counted once.
 
-![omp-usage pane with sample accounts: two Claude accounts with a combined total, Codex and Antigravity, each window with its remaining percentage, a bar and the time until it resets](docs/screenshot.webp)
+![omp-usage pane with sample accounts: two Claude accounts with a combined total, Codex and Antigravity, each window with its remaining percentage, a bar and the time until it resets](docs/screenshot.png)
 
 The screenshot uses made-up accounts.
 
@@ -20,7 +20,8 @@ Requires Tern 0.9.5 or later, and the `omp` CLI on the machine that runs your pa
 
 - Command palette (`Ctrl+Shift+P`): **Open omp usage (all accounts)** opens the pane beside the focused
   one, or focuses it if this window already has one. **New omp usage block** opens the same pane.
-- Key bind: `Ctrl+Alt+Shift+U`.
+- Key bind: `Ctrl+Alt+Shift+U` on macOS. Elsewhere Tern uses that key for **Reopen closed tab**, and Tern's own
+  keys come first: use the palette.
 - `r` refreshes; `R` clears omp's usage cache (`omp usage invalidate`) and then refreshes. Data refreshes on
   its own every 2 minutes; reset countdowns update every 30 seconds.
 

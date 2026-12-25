@@ -63,6 +63,8 @@ chat, right of the others; select the next one and press `v` again. A tab that h
 its width evenly. Such a pane has no list and no head: the select picks another box, and its **More** menu has
 **Show every box here**.
 
+![Three panes side by side in one tab: a box on its Status view and two bots of the Bots plugin](docs/beside.png)
+
 The selected box has a header (name, status in words, the path of its home folder, a **More** menu) and six
 views as tabs:
 
@@ -271,8 +273,8 @@ boards, and its reading of a home.
 The third loads the plugin in a headless Tern and plays the scenarios in `tests/*.txt`: the six views of an
 online box in a narrow and in a wide pane, a box with faults whose bot asks something, an offline box
 without a bot, a message nobody takes, a machine without the Bots plugin, no boxes, a helper that does not
-start. Each scenario leaves a shot of every view it visits under `%TEMP%/tern-plugins-scenes/boxes/shots`.
-Nothing in them is real:
+start, and a box and two bots side by side. Each scenario leaves a shot of every view it visits under
+`%TEMP%/tern-plugins-scenes/boxes/shots`. Nothing in them is real:
 
 - `tests/smoke.json` sets `BOXES_HELPER=tests/fake_boxd.ts`: the pane runs that program in the helper's
   place. It is a fake `boxd` on port 17431 with three made-up boxes (one updating, one with faults, one
@@ -286,7 +288,7 @@ Nothing in them is real:
   by nobody and reaches no agent.
 
 `BOXES_HELPER` is for tests only; a path in it is relative to the plugin's folder unless it is absolute. The
-README's screenshot is the `status` shot of `tests/views.txt`.
+README's pictures are the `status` shot of `tests/views.txt` and the shot of `tests/beside.txt`.
 
 ## Limits
 

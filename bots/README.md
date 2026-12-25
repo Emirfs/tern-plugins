@@ -36,6 +36,8 @@ alone in a pane of its own, right of the others; pick the next one and press `v`
 bots and boxes shares its width evenly. Such a pane has no list: a select in its head picks another bot, and its
 `…` menu has **Show every bot here**.
 
+![Three panes side by side in one tab: a box of the Boxes plugin and two bots, each alone in its pane](../boxes/docs/beside.png)
+
 Six views:
 
 | View | Shows |

@@ -5,6 +5,8 @@ Agents that run in Tern panes write to each other. Each agent gets a handle; one
 read in the **Talk** pane. A loop guard holds a pair that writes too fast, or too long without you, until you
 let it go on.
 
+![The Talk pane over made-up threads: three pairs with their last messages, and the messages of the one the loop guard holds](docs/screenshot.png)
+
 It works for omp natively and for anything else Tern lists as an agent (`tern agents`): Claude Code, other
 agents over ACP. An agent needs the MCP server below to send; any agent can receive.
 
@@ -134,4 +136,8 @@ From the repository root:
 luau-lsp analyze --platform=standard --definitions=@tern=tern.d.luau talk/host.luau talk/window.luau talk/lib/*.luau
 lune run talk/tests/run.luau
 python -B -m unittest discover -s talk/tests
+lune run scripts/scenes.luau talk
 ```
+
+The last one opens the pane in a headless Tern, empty and over the made-up threads of `tests/sample_store.py`;
+the picture above is that second shot, without its head line.

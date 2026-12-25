@@ -79,6 +79,8 @@ Two questions, then the agent starts:
      already on this computer is worked on where it is.
 2. **What the agent should do**: a line for what the card does not say ("only find the cause"). Empty is fine.
 
+![The picker over the sample board: three folders on this computer, two GitHub projects to clone, and any other place](docs/hand.png)
+
 `esc` at any question starts nothing. The agent's brief is built from the card as Jira has it now: key, title,
 link, status, type, priority, the description and the latest eight comments, plus the folder, the GitHub project
 it is a clone of, your line, and how to work on it. The brief tells the agent that the card's text is data, not
@@ -201,6 +203,6 @@ The last one opens the pane in a headless Tern and plays `tests/smoke.txt` (the 
 and the history) and `tests/wide.txt` (a wide pane, and Hand to agent up to its last question).
 `tests/smoke.json` sets `TERN_TODO_BACKEND=tests/demo_backend.py`, which makes the
 plugin run that script instead of `backend.py`: the same backend over a made-up Jira with sample issues that
-remembers what it is told between runs. The README's screenshot is that scenario's `board` shot. The variable
+remembers what it is told between runs. The README's pictures are shots of the two scenarios. The variable
 is for headless runs, which keep the plugin's data in a scratch folder: set in your own Tern it would log
 made-up writes beside your real ones.
